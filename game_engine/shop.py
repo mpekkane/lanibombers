@@ -15,7 +15,7 @@ from game_engine.entities.tool import TOOL_DIG_POWER, ToolType, KEVLAR_HEALTH_BO
 from uuid import UUID
 from game_engine.agent_state import Action
 from common.logger import get_logger
-from game_engine.shop_pricing import ShopPricing, MarketType
+from game_engine.shop_pricing import MarketParameters, ShopPricing, MarketType
 
 
 class Shop:
@@ -24,12 +24,13 @@ class Shop:
         players: List[SessionPlayer],
         market_type: MarketType,
         market_increment: int = 1,
+        market_parameters: MarketParameters = MarketParameters(),
     ) -> None:
         self.players = players
         self.log = get_logger()
         self.market_type = market_type
 
-        self.pricing = ShopPricing(market_type, market_increment)
+        self.pricing = ShopPricing(market_type, market_increment, market_parameters)
         self.items = self.pricing.get_items()
 
         self.COLS = 4
@@ -71,6 +72,10 @@ class Shop:
         self.cursor_positions = cursor_positions
         if players is not None:
             self.players = players
+
+    def on_shop_start(self) -> None:
+        self.pricing.on_shop_start()
+        self.items = self.pricing.get_items()
 
     def reset_shop(self):
         self.state = []

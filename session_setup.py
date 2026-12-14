@@ -5,6 +5,8 @@ multipliers, map selection, and random map generation settings.
 Saves to cfg/session.yaml.
 """
 
+from __future__ import annotations
+
 import os
 import copy
 import glob
@@ -13,7 +15,7 @@ import arcade
 import numpy as np
 from PIL import Image
 from enum import Enum
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import List
 
 from renderer.bitmap_text import BitmapText
@@ -22,7 +24,9 @@ from game_engine.map_loader import load_map
 from game_engine.random_map_generator import RandomMapGenerator
 from game_engine.render_state import RenderState
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType
-from game_engine.shop_pricing import MarketType, parse_market_increment
+from game_engine.shop_pricing import (
+    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+)
 from game_engine.spawn_points import SpawnType
 
 # ============================================================================
@@ -70,6 +74,7 @@ class MenuField:
     step: float = 1
     min_value: float = 0
     max_value: float = 9999
+    market_key: str | None = None
     indent: bool = False
     map_entry_index: int = -1
 
@@ -97,7 +102,7 @@ class SessionSetup(arcade.Window):
         # Initialize defaults
         self.starting_money = 500
         self.floating_market = MarketType.STATIC
-        self.market_increment = 1
+        self.market_values = {"market_increment": 1, **asdict(MarketParameters())}
         self.damage_multiplier = 1.0
         self.speed_multiplier = 1.0
         self.map_list = [{"file": self.map_files[0], "index": 0}]
@@ -326,16 +331,34 @@ class SessionSetup(arcade.Window):
             ),
         ]
 
-        if self.floating_market == MarketType.DYNAMIC_CONSTANT:
+        fields = MARKET_FIELDS.get(self.floating_market, {})
+        for index, (key, label) in enumerate(fields.items(), start=2):
+            value = self.market_values[key]
+            if isinstance(value, bool):
+                self.fixed_fields.insert(
+                    index,
+                    MenuField(
+                        name=label,
+                        field_type=FieldType.OPTION,
+                        market_key=key,
+                        value=value,
+                        options=[False, True],
+                        option_names=["No", "Yes"],
+                        selected_option_index=int(value),
+                    ),
+                )
+                continue
+            integer = isinstance(value, int)
             self.fixed_fields.insert(
-                2,
+                index,
                 MenuField(
-                    name="Market increment",
+                    name=label,
                     field_type=FieldType.NUMERIC,
-                    value=self.market_increment,
-                    step=1,
-                    min_value=1,
-                    max_value=100_000_000,
+                    market_key=key,
+                    value=value,
+                    step=1 if integer else 0.01,
+                    min_value=(0 if key == "restock" else 1) if integer else 0.0,
+                    max_value=100_000_000 if integer else 100.0,
                 ),
             )
 
@@ -415,6 +438,8 @@ class SessionSetup(arcade.Window):
             # Multiplier fields: display as percentage
             if menu_field.name in ("Damage Multiplier", "Speed Multiplier"):
                 text = f"{int(round(val * 100))}%"
+            elif menu_field.market_key and isinstance(val, float):
+                text = f"{val:.4f}".rstrip("0").rstrip(".")
             elif menu_field.name in ("Threshold", "Room Chance"):
                 text = f"{val:.2f}"
             else:
@@ -803,8 +828,8 @@ class SessionSetup(arcade.Window):
         elif name == "Market type":
             self.floating_market = changed_field.value
             self._rebuild_fields()
-        elif name == "Market increment":
-            self.market_increment = int(changed_field.value)
+        elif changed_field.market_key:
+            self.market_values[changed_field.market_key] = changed_field.value
         elif name == "Damage Multiplier":
             self.damage_multiplier = changed_field.value
         elif name == "Speed Multiplier":
@@ -880,7 +905,10 @@ class SessionSetup(arcade.Window):
 
         if "floating_market" in config:
             self.floating_market = MarketType.from_config(config["floating_market"])
-        self.market_increment = parse_market_increment(config.get("market_increment", 1))
+        self.market_values = {
+            "market_increment": parse_market_increment(config.get("market_increment", 1)),
+            **asdict(MarketParameters.from_config(config)),
+        }
 
         if "damage_multiplier" in config:
             self.damage_multiplier = float(config["damage_multiplier"])
@@ -957,7 +985,7 @@ class SessionSetup(arcade.Window):
         config = {
             "starting_money": self.starting_money,
             "floating_market": int(self.floating_market),
-            "market_increment": self.market_increment,
+            **self.market_values,
             "damage_multiplier": self.damage_multiplier,
             "speed_multiplier": self.speed_multiplier,
             "spawn_type": int(self.spawn_type),

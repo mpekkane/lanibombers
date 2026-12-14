@@ -9,11 +9,14 @@ from pathlib import Path
 from typing import Optional, Any
 import tempfile
 import copy
+from dataclasses import asdict
 import yaml
 
 from common.config_reader import resource_path
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
-from game_engine.shop_pricing import MarketType, parse_market_increment
+from game_engine.shop_pricing import (
+    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+)
 from game_engine.spawn_points import SpawnType
 
 DEFAULT_RANDOM_PARAMS = {
@@ -1075,6 +1078,7 @@ class TkBomberServer(BomberServerBase):
             "starting_money": getattr(self.session, "starting_money", 500),
             "floating_market": self.session.floating_market,
             "market_increment": self.session.market_increment,
+            **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
             "spawn_type": SpawnType(getattr(self.session, "spawn_type", SpawnType.EDGES)),
@@ -1102,6 +1106,7 @@ class TkBomberServer(BomberServerBase):
         config["floating_market"] = MarketType.from_config(
             config.get("floating_market", MarketType.STATIC)
         )
+        config.update(asdict(MarketParameters.from_config(config)))
         config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
@@ -1199,7 +1204,6 @@ class TkBomberServer(BomberServerBase):
         )
         markets = {market.to_string(): market for market in MarketType}
         market_var = tk.StringVar(value=self.session_config["floating_market"].to_string())
-        increment_var = tk.StringVar(value=str(self.session_config["market_increment"]))
         damage_multiplier_var = tk.StringVar(
             value=str(self.session_config.get("damage_multiplier", 1.0))
         )
@@ -1231,16 +1235,30 @@ class TkBomberServer(BomberServerBase):
             market_form, textvariable=market_var, values=list(markets),
             state="readonly", width=20, font=self.base_font,
         ).grid(row=0, column=1, sticky="ew", pady=8)
-        self._session_editor_row(market_form, 1, "Market increment", increment_var)
-
-        increment_widgets = market_form.grid_slaves(row=1)
+        market_vars = {}
+        market_rows = {}
+        for row, (market, fields) in enumerate(MARKET_FIELDS.items(), start=1):
+            panel = ttk.Frame(market_form)
+            panel.grid(row=row, column=0, columnspan=2, sticky="ew")
+            panel.columnconfigure(1, weight=1)
+            market_rows[market] = panel
+            for index, (key, label) in enumerate(fields.items()):
+                if isinstance(self.session_config[key], bool):
+                    value = tk.BooleanVar(value=self.session_config[key])
+                    ttk.Checkbutton(panel, text=label, variable=value).grid(
+                        row=index, column=1, sticky="w", pady=8
+                    )
+                else:
+                    value = tk.StringVar(value=str(self.session_config[key]))
+                    self._session_editor_row(panel, index, label, value)
+                market_vars[key] = value
 
         def update_market_visibility(*_args: str) -> None:
-            for widget in increment_widgets:
-                if markets[market_var.get()] == MarketType.DYNAMIC_CONSTANT:
-                    widget.grid()
+            for market, panel in market_rows.items():
+                if markets[market_var.get()] == market:
+                    panel.grid()
                 else:
-                    widget.grid_remove()
+                    panel.grid_remove()
 
         market_var.trace_add("write", update_market_visibility)
         update_market_visibility()
@@ -1331,7 +1349,7 @@ class TkBomberServer(BomberServerBase):
                 config = {
                     "starting_money": int(starting_money_var.get()),
                     "floating_market": markets[market_var.get()],
-                    "market_increment": increment_var.get(),
+                    **{key: value.get() for key, value in market_vars.items()},
                     "damage_multiplier": float(damage_multiplier_var.get()),
                     "speed_multiplier": float(speed_multiplier_var.get()),
                     "spawn_type": SpawnType.from_string(spawn_type_var.get()),
@@ -1397,7 +1415,8 @@ class TkBomberServer(BomberServerBase):
 
             starting_money_var.set(str(config["starting_money"]))
             market_var.set(config["floating_market"].to_string())
-            increment_var.set(str(config["market_increment"]))
+            for key, value in market_vars.items():
+                value.set(config[key])
             damage_multiplier_var.set(str(config["damage_multiplier"]))
             speed_multiplier_var.set(str(config["speed_multiplier"]))
             spawn_type_var.set(config["spawn_type"].to_string())

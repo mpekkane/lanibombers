@@ -562,10 +562,12 @@ class BomberServerBase:
                 players=self.players,
                 market_type=self.session.floating_market,
                 market_increment=self.session.market_increment,
+                market_parameters=self.session.market_parameters,
             )
         else:
             self.shop.players = self.players
             self.shop.reset_shop()
+        self.shop.on_shop_start()
 
     def _send_shop(self) -> None:
         if self.shop is None:

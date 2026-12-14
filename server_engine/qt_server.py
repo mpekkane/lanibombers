@@ -4,6 +4,7 @@ from server_engine.server_base import BomberServerBase
 
 import sys
 import copy
+from dataclasses import asdict
 import tempfile
 from pathlib import Path
 from typing import Optional, Any
@@ -13,7 +14,9 @@ import yaml
 from common.config_reader import resource_path
 from network_stack.shared.web_utils import get_local_ip
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
-from game_engine.shop_pricing import MarketType, parse_market_increment
+from game_engine.shop_pricing import (
+    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+)
 from game_engine.spawn_points import SpawnType
 
 from PySide6.QtCore import Qt, QRectF
@@ -805,6 +808,7 @@ class QtBomberServer(BomberServerBase):
             "starting_money": getattr(self.session, "starting_money", 500),
             "floating_market": self.session.floating_market,
             "market_increment": self.session.market_increment,
+            **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
             "spawn_type": SpawnType(getattr(self.session, "spawn_type", SpawnType.EDGES)),
@@ -833,6 +837,7 @@ class QtBomberServer(BomberServerBase):
         config["floating_market"] = MarketType.from_config(
             config.get("floating_market", MarketType.STATIC)
         )
+        config.update(asdict(MarketParameters.from_config(config)))
         config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
@@ -1027,12 +1032,10 @@ class SessionEditorDialog(QDialog):
         self.market_type = QComboBox()
         for market in MarketType:
             self.market_type.addItem(market.to_string(), int(market))
-        self.market_increment = QSpinBox()
-        self.market_increment.setRange(1, 100_000_000)
         self.market_type.setCurrentIndex(
             self.market_type.findData(int(config["floating_market"]))
         )
-        self.market_increment.setValue(config["market_increment"])
+        self.market_inputs: dict[str, QSpinBox | QDoubleSpinBox | QCheckBox] = {}
 
         self.damage = QDoubleSpinBox()
         self.damage.setRange(0.0, 1000.0)
@@ -1072,13 +1075,27 @@ class SessionEditorDialog(QDialog):
 
         form.addRow("Starting money", self.money)
         form.addRow("Market type", self.market_type)
-        form.addRow("Market increment", self.market_increment)
+        for fields in MARKET_FIELDS.values():
+            for key, label in fields.items():
+                if isinstance(config[key], bool):
+                    widget = QCheckBox()
+                elif isinstance(config[key], int):
+                    widget = QSpinBox()
+                    widget.setRange(0 if key == "restock" else 1, 100_000_000)
+                else:
+                    widget = QDoubleSpinBox()
+                    widget.setDecimals(4)
+                    widget.setRange(0, 100)
+                    widget.setSingleStep(0.01)
+                self.market_inputs[key] = widget
+                form.addRow(label, widget)
+
+        self._load_market_inputs(config)
 
         def update_market_visibility() -> None:
-            form.setRowVisible(
-                self.market_increment,
-                self.market_type.currentData() == MarketType.DYNAMIC_CONSTANT,
-            )
+            visible = MARKET_FIELDS.get(self.market_type.currentData(), {})
+            for key, widget in self.market_inputs.items():
+                form.setRowVisible(widget, key in visible)
 
         self.market_type.currentIndexChanged.connect(update_market_visibility)
         update_market_visibility()
@@ -1238,12 +1255,22 @@ class SessionEditorDialog(QDialog):
 
     # --- collect / actions ---
 
+    def _load_market_inputs(self, config: dict[str, Any]) -> None:
+        for key, widget in self.market_inputs.items():
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(config[key])
+            else:
+                widget.setValue(config[key])
+
     def _collect(self) -> Optional[dict[str, Any]]:
         try:
             config = {
                 "starting_money": int(self.money.value()),
                 "floating_market": MarketType(self.market_type.currentData()),
-                "market_increment": self.market_increment.value(),
+                **{
+                    key: widget.isChecked() if isinstance(widget, QCheckBox) else widget.value()
+                    for key, widget in self.market_inputs.items()
+                },
                 "damage_multiplier": float(self.damage.value()),
                 "speed_multiplier": float(self.speed.value()),
                 "spawn_type": SpawnType.from_string(self.spawn.currentText()),
@@ -1300,7 +1327,7 @@ class SessionEditorDialog(QDialog):
         self.market_type.setCurrentIndex(
             self.market_type.findData(int(config["floating_market"]))
         )
-        self.market_increment.setValue(config["market_increment"])
+        self._load_market_inputs(config)
         self.damage.setValue(float(config["damage_multiplier"]))
         self.speed.setValue(float(config["speed_multiplier"]))
         self.spawn.setCurrentText(config["spawn_type"].to_string())

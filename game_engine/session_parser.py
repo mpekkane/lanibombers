@@ -1,5 +1,5 @@
 from __future__ import annotations
-from game_engine.shop_pricing import MarketType, parse_market_increment
+from game_engine.shop_pricing import MarketParameters, MarketType, parse_market_increment
 from enum import IntEnum
 from typing import List, Tuple, Dict
 from common.config_reader import ConfigReader
@@ -116,11 +116,13 @@ class Session:
         weight_money: float = 1.0,
         count_monster_kills: bool = True,
         market_increment: int = 1,
+        market_parameters: MarketParameters = MarketParameters(),
     ) -> None:
         self.valid = True
         self.starting_money = starting_money
         self.floating_market = floating_market
         self.market_increment = market_increment
+        self.market_parameters = market_parameters
         self.damage_multiplier = damage_multiplier
         self.speed_multiplier = speed_multiplier
         self.spawn_type = spawn_type
@@ -225,6 +227,7 @@ class Session:
             round_time,
             money_inject,
             base_dig_power,
+            market_parameters=MarketParameters.from_config(config.config),
             market_increment=config.get_config_def("market_increment", parse_market_increment, 1),
             scoring_type=scoring_type,
             weight_survival=config.get_config_def("weight_survival", float, 1.0),
