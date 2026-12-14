@@ -1,0 +1,14 @@
+# Branch coverage of the movement module (test plan: Coverage and exit criteria).
+#   .venv/bin/python -m coverage run --rcfile=test_scripts/movement.coveragerc -m pytest test_scripts/test_movement_*.py
+#   .venv/bin/python -m coverage combine --rcfile=test_scripts/movement.coveragerc
+#   .venv/bin/python -m coverage report --rcfile=test_scripts/movement.coveragerc
+[run]
+branch = True
+source = game_engine
+include = */game_engine/movement.py
+concurrency = multiprocessing
+parallel = True
+data_file = .coverage.movement
+
+[report]
+show_missing = True

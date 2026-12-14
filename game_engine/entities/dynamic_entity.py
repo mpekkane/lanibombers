@@ -11,6 +11,7 @@ class EntityState(IntEnum):
     WALK = 1
     DIG = 2
     DEAD = 3
+    PUSH = 4  # server-side only: sent over the network as WALK (2-bit field)
 
 
 class Direction(IntEnum):
@@ -77,10 +78,13 @@ class DynamicEntity(GameObject):
         """Encode the entity fields used by client rendering and extrapolation."""
         if not 0 <= self.health < 1 << 10:
             raise ValueError("Entity health must fit in 10 bits")
+        state = EntityState(self.state)
+        if state == EntityState.PUSH:
+            state = EntityState.WALK
         flags = (self.health
                  | int(EntityType(self.entity_type)) << 10
                  | int(Direction(self.direction)) << 13
-                 | int(EntityState(self.state)) << 15)
+                 | int(state) << 15)
         return DynamicEntity._byte_format.pack(
             self.id.bytes, self.x, self.y, self.speed, flags.to_bytes(3, "big")
         )

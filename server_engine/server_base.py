@@ -866,16 +866,6 @@ class BomberServerBase:
         if self.use_lights:
             self.lighting_fx.stop_fx()
 
-    def update_state(self) -> None:
-        if not self.state.running():
-            return
-        if self.engine is None:
-            return
-
-        while True:
-            self.engine.update_player_state()
-            Clock.sleep(0.1)
-
     ##################
     # Networking callbacks
     ##################

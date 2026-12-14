@@ -361,13 +361,6 @@ class BomberServer:
         elif sound_type == SoundType.DIE:
             se.die()
 
-    def update_state(self):
-        if not self.state.running():
-            return
-        while True:
-            self.engine.update_player_state()
-            Clock.sleep(0.1)
-
     ##################
     # shop
     ##################

@@ -14,3 +14,7 @@ dist/
 .vscode/
 logs/
 AGENTS.md
+
+.venv/
+.coverage.movement*
+.hypothesis/

@@ -30,9 +30,12 @@ class EntityEncodingTests(unittest.TestCase):
                     flags = int.from_bytes(encoded[-3:], "big")
                     self.assertEqual((flags >> 10) & 7, int(entity_type))
                     self.assertEqual((flags >> 13) & 3, int(direction))
-                    self.assertEqual((int.from_bytes(encoded[-3:], "big") >> 15) & 3, int(state))
+                    # PUSH is server-side only and goes over the wire as WALK.
+                    wire_state = EntityState.WALK if state == EntityState.PUSH else state
+                    self.assertEqual((int.from_bytes(encoded[-3:], "big") >> 15) & 3, int(wire_state))
                     self.assertEqual(len(encoded), 31)
-                    for name in ("id", "x", "y", "speed", "health", "entity_type", "direction", "state"):
+                    self.assertEqual(decoded.state, wire_state)
+                    for name in ("id", "x", "y", "speed", "health", "entity_type", "direction"):
                         self.assertEqual(getattr(decoded, name), getattr(monster, name))
 
     def test_player_stats_and_inventory(self):
