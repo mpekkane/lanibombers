@@ -72,7 +72,7 @@ class LanibombersWindow(arcade.Window):
         show_stats: bool = False,
         silent: bool = False,
         music_volume: float = 0.5,
-        fx_volume: float = 1.0
+        fx_volume: float = 1.0,
     ):
         super().__init__(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE, vsync=True)
         # FIXME: for debugging multiple processes as once
@@ -348,15 +348,16 @@ class LanibombersWindow(arcade.Window):
         self.connection_state = ClientConnectionState.DISCONNECTED
 
     def _on_shop_state(self, msg: ShopState) -> None:
-        shop = ShopState.to_shop(msg)
         if not self.got_shop:
-            self.shop = shop
+            self.shop = ShopState.to_shop(msg)
             self.got_shop = True
         else:
-            self.shop.cursor_positions = shop.cursor_positions
-            self.shop.state = shop.state
-            self.shop.items = shop.items
-            self.shop.players = shop.players
+            self.shop.update_state(
+                items=msg.items,
+                state=msg.state,
+                cursor_positions=msg.cursor_positions,
+                players=msg.players,
+            )
 
     def _on_session_info(self, msg: SessionInfo) -> None:
         self.next_rounds_left = msg.rounds_left
@@ -476,7 +477,10 @@ class LanibombersWindow(arcade.Window):
 
     def on_press(self, symbol: int, modifiers: int) -> None:
         """Translate arcade key press to a network message and send to server."""
-        if self.network_client is None or self.state_machine.get_state() == ClientState.SPECTATE:
+        if (
+            self.network_client is None
+            or self.state_machine.get_state() == ClientState.SPECTATE
+        ):
             return
         if symbol in self._hotkey_keys:
             self._send_select(self._hotkey_keys[symbol])

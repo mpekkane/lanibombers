@@ -13,7 +13,7 @@ from PIL import Image
 
 from common.bomb_dictionary import BombType
 from common.item_dictionary import ItemType, get_item_icon
-from game_engine.render_state import ShopRenderState, RenderState
+from game_engine.render_state import ShopRenderState
 from game_engine.entities.player import Player
 from renderer.bitmap_text import BitmapText
 from renderer.panel_builder import PanelBuilder
@@ -192,6 +192,11 @@ class ShopView(arcade.View):
             self.window.view_complete(ClientStateAction.RESTART)
 
         full_state = self.get_state()
+
+        if full_state.items != self.shop_items:
+            self.shop_items = full_state.items
+            self._build_item_cards()
+
         state = full_state.renderState
         self.cursor_positions = full_state.cursor_positions
 

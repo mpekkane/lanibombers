@@ -16,6 +16,7 @@ import arcade
 from renderer.lanibombers_window import LanibombersWindow
 from renderer.shop_renderer import ShopView
 from game_engine.shop import Shop
+from game_engine.shop_pricing import MarketType
 from uuid import UUID
 from game_engine.session_parser import SessionPlayer
 
@@ -201,7 +202,7 @@ class EnemyAI:
 def main():
     players = make_mock_players()
 
-    shop = Shop(players, False)
+    shop = Shop(players, MarketType.STATIC)
 
     # preview
 

@@ -16,6 +16,7 @@ from game_engine.entities import Pickup, Bomb, DynamicEntity, Player, BombType
 from game_engine.render_state import RenderState
 from common.item_dictionary import PowerupType
 from game_engine.shop import Shop
+from game_engine.shop_pricing import MarketType
 from game_engine.session_parser import SessionPlayer
 from common.item_dictionary import ItemType
 from network_stack.encoding import encode, decode
@@ -483,13 +484,13 @@ class ShopState(Message):
     TYPE: ClassVar[int] = 11
     players: List[SessionPlayer]
     state: List[Tuple[str, bool]]
-    dynamic_pricing: bool
+    market_type: MarketType
     items: List[Tuple[Union[BombType, PowerupType], int]]
     cursor_positions: List[Tuple[UUID, ItemType | str]]
     running: bool
 
     def to_bytes(self) -> bytes:
-        b_dynamic_pricing = int(self.dynamic_pricing).to_bytes(1, "big")
+        b_market_type = int(self.market_type).to_bytes(1, "big")
         b_running = int(self.running).to_bytes(1, "big")
         b_players = pickle.dumps(self.players)
         b_state = pickle.dumps(self.state)
@@ -503,7 +504,7 @@ class ShopState(Message):
         b_cursor_positions_size = len(b_cursor_positions).to_bytes(2, "big")
 
         return (
-            b_dynamic_pricing
+            b_market_type
             + b_running
             + b_players_size
             + b_state_size
@@ -517,7 +518,7 @@ class ShopState(Message):
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> ShopState:
-        dynamic_pricing = bool(int(payload[0]))
+        market_type = MarketType(payload[0])
         running = bool(int(payload[1]))
         players_size = int.from_bytes(payload[2:4], "big")
         state_size = int.from_bytes(payload[4:6], "big")
@@ -537,7 +538,7 @@ class ShopState(Message):
         cursor_positions = pickle.loads(payload[start:stop])
 
         return cls(
-            dynamic_pricing=dynamic_pricing,
+            market_type=market_type,
             players=players,
             state=state,
             items=items,
@@ -548,7 +549,7 @@ class ShopState(Message):
     @staticmethod
     def from_shop(shop: Shop) -> ShopState:
         return ShopState(
-            dynamic_pricing=shop.dynamic_pricing,
+            market_type=shop.market_type,
             players=shop.players,
             state=shop.state,
             items=shop.items,
@@ -559,13 +560,14 @@ class ShopState(Message):
     @staticmethod
     def to_shop(state: ShopState) -> Shop:
         shop = Shop(
-            dynamic_pricing=state.dynamic_pricing,
+            market_type=state.market_type,
             players=state.players,
         )
         shop.update_state(
             state=state.state,
             items=state.items,
             cursor_positions=state.cursor_positions,
+            players=state.players
         )
         return shop
 

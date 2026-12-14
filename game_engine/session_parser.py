@@ -1,4 +1,5 @@
 from __future__ import annotations
+from game_engine.shop_pricing import MarketType, parse_market_increment
 from enum import IntEnum
 from typing import List, Tuple, Dict
 from common.config_reader import ConfigReader
@@ -101,7 +102,7 @@ class Session:
     def __init__(
         self,
         starting_money: int,
-        floating_market: bool,
+        floating_market: MarketType,
         damage_multiplier: float,
         speed_multiplier: float,
         spawn_type: SpawnType,
@@ -114,10 +115,12 @@ class Session:
         weight_kill: float = 1.0,
         weight_money: float = 1.0,
         count_monster_kills: bool = True,
+        market_increment: int = 1,
     ) -> None:
         self.valid = True
         self.starting_money = starting_money
         self.floating_market = floating_market
+        self.market_increment = market_increment
         self.damage_multiplier = damage_multiplier
         self.speed_multiplier = speed_multiplier
         self.spawn_type = spawn_type
@@ -149,7 +152,7 @@ class Session:
     @staticmethod
     def get_dummy() -> Session:
         session = Session(
-            0, False, 0, 0, SpawnType.EDGES, [], 60, 0, BASE_DIGGING_POWER
+            0, MarketType.STATIC, 0, 0, SpawnType.EDGES, [], 60, 0, BASE_DIGGING_POWER
         )
         session.valid = False
         return session
@@ -160,7 +163,9 @@ class Session:
         if not config.config:
             return Session.get_dummy()
         starting_money = config.get_config_mandatory("starting_money", int)
-        floating_market = config.get_config_mandatory("floating_market", bool)
+        floating_market = config.get_config_def(
+            "floating_market", MarketType.from_config, MarketType.STATIC
+        )
         damage_multiplier = config.get_config_mandatory("damage_multiplier", float)
         speed_multiplier = config.get_config_mandatory("speed_multiplier", float)
         spawn_type = config.get_config_mandatory("spawn_type", int)
@@ -220,6 +225,7 @@ class Session:
             round_time,
             money_inject,
             base_dig_power,
+            market_increment=config.get_config_def("market_increment", parse_market_increment, 1),
             scoring_type=scoring_type,
             weight_survival=config.get_config_def("weight_survival", float, 1.0),
             weight_kill=config.get_config_def("weight_kill", float, 1.0),
@@ -236,7 +242,7 @@ class Session:
             maps.append(SessionMap(SessionMapType.RANDOM))
         session = Session(
             starting_money=500,
-            floating_market=False,
+            floating_market=MarketType.STATIC,
             damage_multiplier=1.0,
             speed_multiplier=1.0,
             spawn_type=SpawnType.EDGES,

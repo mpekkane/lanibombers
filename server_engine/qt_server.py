@@ -13,6 +13,7 @@ import yaml
 from common.config_reader import resource_path
 from network_stack.shared.web_utils import get_local_ip
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from game_engine.shop_pricing import MarketType, parse_market_increment
 from game_engine.spawn_points import SpawnType
 
 from PySide6.QtCore import Qt, QRectF
@@ -802,7 +803,8 @@ class QtBomberServer(BomberServerBase):
     def _default_session_config_dict(self) -> dict[str, Any]:
         return {
             "starting_money": getattr(self.session, "starting_money", 500),
-            "floating_market": getattr(self.session, "floating_market", False),
+            "floating_market": self.session.floating_market,
+            "market_increment": self.session.market_increment,
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
             "spawn_type": SpawnType(getattr(self.session, "spawn_type", SpawnType.EDGES)),
@@ -818,7 +820,6 @@ class QtBomberServer(BomberServerBase):
     def _normalize_session_config_dict(self, data: dict[str, Any]) -> dict[str, Any]:
         config = copy.deepcopy(data)
         config.setdefault("starting_money", 500)
-        config.setdefault("floating_market", False)
         config.setdefault("damage_multiplier", 1.0)
         config.setdefault("speed_multiplier", 1.0)
         config.setdefault("spawn_type", SpawnType.EDGES)
@@ -829,7 +830,10 @@ class QtBomberServer(BomberServerBase):
         config.setdefault("maps", [])
 
         config["starting_money"] = int(config["starting_money"])
-        config["floating_market"] = bool(config["floating_market"])
+        config["floating_market"] = MarketType.from_config(
+            config.get("floating_market", MarketType.STATIC)
+        )
+        config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -952,6 +956,7 @@ class QtBomberServer(BomberServerBase):
         with path.open("w", encoding="utf-8") as f:
             serializable_config = self._normalize_session_config_dict(config)
             serializable_config["spawn_type"] = int(serializable_config["spawn_type"])
+            serializable_config["floating_market"] = int(serializable_config["floating_market"])
             serializable_config["scoring_type"] = int(serializable_config["scoring_type"])
             yaml.dump(serializable_config, f, default_flow_style=False, sort_keys=False)
 
@@ -1019,8 +1024,15 @@ class SessionEditorDialog(QDialog):
         self.money.setRange(0, 100_000_000)
         self.money.setValue(int(config["starting_money"]))
 
-        self.floating = QCheckBox("Enabled")
-        self.floating.setChecked(bool(config["floating_market"]))
+        self.market_type = QComboBox()
+        for market in MarketType:
+            self.market_type.addItem(market.to_string(), int(market))
+        self.market_increment = QSpinBox()
+        self.market_increment.setRange(1, 100_000_000)
+        self.market_type.setCurrentIndex(
+            self.market_type.findData(int(config["floating_market"]))
+        )
+        self.market_increment.setValue(config["market_increment"])
 
         self.damage = QDoubleSpinBox()
         self.damage.setRange(0.0, 1000.0)
@@ -1059,7 +1071,18 @@ class SessionEditorDialog(QDialog):
         self.base_dig_power.setValue(int(config["base_dig_power"]))
 
         form.addRow("Starting money", self.money)
-        form.addRow("Floating market", self.floating)
+        form.addRow("Market type", self.market_type)
+        form.addRow("Market increment", self.market_increment)
+
+        def update_market_visibility() -> None:
+            form.setRowVisible(
+                self.market_increment,
+                self.market_type.currentData() == MarketType.DYNAMIC_CONSTANT,
+            )
+
+        self.market_type.currentIndexChanged.connect(update_market_visibility)
+        update_market_visibility()
+
         form.addRow("Damage multiplier", self.damage)
         form.addRow("Speed multiplier", self.speed)
         form.addRow("Spawn type", self.spawn)
@@ -1219,7 +1242,8 @@ class SessionEditorDialog(QDialog):
         try:
             config = {
                 "starting_money": int(self.money.value()),
-                "floating_market": self.floating.isChecked(),
+                "floating_market": MarketType(self.market_type.currentData()),
+                "market_increment": self.market_increment.value(),
                 "damage_multiplier": float(self.damage.value()),
                 "speed_multiplier": float(self.speed.value()),
                 "spawn_type": SpawnType.from_string(self.spawn.currentText()),
@@ -1273,7 +1297,10 @@ class SessionEditorDialog(QDialog):
             return
         config = self.server._load_session_config_dict(Path(filename))
         self.money.setValue(int(config["starting_money"]))
-        self.floating.setChecked(bool(config["floating_market"]))
+        self.market_type.setCurrentIndex(
+            self.market_type.findData(int(config["floating_market"]))
+        )
+        self.market_increment.setValue(config["market_increment"])
         self.damage.setValue(float(config["damage_multiplier"]))
         self.speed.setValue(float(config["speed_multiplier"]))
         self.spawn.setCurrentText(config["spawn_type"].to_string())

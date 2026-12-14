@@ -22,6 +22,7 @@ from game_engine.map_loader import load_map
 from game_engine.random_map_generator import RandomMapGenerator
 from game_engine.render_state import RenderState
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType
+from game_engine.shop_pricing import MarketType, parse_market_increment
 from game_engine.spawn_points import SpawnType
 
 # ============================================================================
@@ -95,7 +96,8 @@ class SessionSetup(arcade.Window):
 
         # Initialize defaults
         self.starting_money = 500
-        self.floating_market = False
+        self.floating_market = MarketType.STATIC
+        self.market_increment = 1
         self.damage_multiplier = 1.0
         self.speed_multiplier = 1.0
         self.map_list = [{"file": self.map_files[0], "index": 0}]
@@ -241,8 +243,7 @@ class SessionSetup(arcade.Window):
 
     def _rebuild_fields(self):
         """Assemble self.fields from fixed fields + map entries + conditional sub-fields + Save."""
-        # Floating market options
-        fm_index = 1 if self.floating_market else 0
+        markets = list(MarketType)
         spawn_type_list = [
             SpawnType.EDGES,
             SpawnType.TRUE_RANDOM,
@@ -260,12 +261,12 @@ class SessionSetup(arcade.Window):
                 max_value=10000,
             ),
             MenuField(
-                name="Floating Market",
+                name="Market type",
                 field_type=FieldType.OPTION,
                 value=self.floating_market,
-                options=[False, True],
-                option_names=["No", "Yes"],
-                selected_option_index=fm_index,
+                options=markets,
+                option_names=[market.to_string() for market in markets],
+                selected_option_index=markets.index(self.floating_market),
             ),
             MenuField(
                 name="Damage Multiplier",
@@ -324,6 +325,19 @@ class SessionSetup(arcade.Window):
                 max_value=100000000,
             ),
         ]
+
+        if self.floating_market == MarketType.DYNAMIC_CONSTANT:
+            self.fixed_fields.insert(
+                2,
+                MenuField(
+                    name="Market increment",
+                    field_type=FieldType.NUMERIC,
+                    value=self.market_increment,
+                    step=1,
+                    min_value=1,
+                    max_value=100_000_000,
+                ),
+            )
 
         if self.scoring_type == ScoringType.COMBO:
             self.fixed_fields.extend(
@@ -786,8 +800,11 @@ class SessionSetup(arcade.Window):
 
         if name == "Starting Money":
             self.starting_money = int(changed_field.value)
-        elif name == "Floating Market":
+        elif name == "Market type":
             self.floating_market = changed_field.value
+            self._rebuild_fields()
+        elif name == "Market increment":
+            self.market_increment = int(changed_field.value)
         elif name == "Damage Multiplier":
             self.damage_multiplier = changed_field.value
         elif name == "Speed Multiplier":
@@ -862,7 +879,8 @@ class SessionSetup(arcade.Window):
             self.starting_money = config["starting_money"]
 
         if "floating_market" in config:
-            self.floating_market = bool(config["floating_market"])
+            self.floating_market = MarketType.from_config(config["floating_market"])
+        self.market_increment = parse_market_increment(config.get("market_increment", 1))
 
         if "damage_multiplier" in config:
             self.damage_multiplier = float(config["damage_multiplier"])
@@ -938,7 +956,8 @@ class SessionSetup(arcade.Window):
 
         config = {
             "starting_money": self.starting_money,
-            "floating_market": self.floating_market,
+            "floating_market": int(self.floating_market),
+            "market_increment": self.market_increment,
             "damage_multiplier": self.damage_multiplier,
             "speed_multiplier": self.speed_multiplier,
             "spawn_type": int(self.spawn_type),

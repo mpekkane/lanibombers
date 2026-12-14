@@ -560,7 +560,8 @@ class BomberServerBase:
         if self.shop is None:
             self.shop = Shop(
                 players=self.players,
-                dynamic_pricing=self.session.floating_market,
+                market_type=self.session.floating_market,
+                market_increment=self.session.market_increment,
             )
         else:
             self.shop.players = self.players

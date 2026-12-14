@@ -1,5 +1,6 @@
 starting_money: 2000
-floating_market: false
+floating_market: 1  # 1 = static, 2 = dynamic constant, 3 = dynamic model
+market_increment: 1
 damage_multiplier: 1.0
 speed_multiplier: 1.0
 spawn_type: 0
