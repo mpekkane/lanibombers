@@ -110,7 +110,8 @@ class Shop:
             renderState=renderState,
             completed=self.all_done,
             cursor_positions=self.cursor_positions,
-            items=self.items
+            items=self.items,
+            ready=list(self.state),
         )
 
     def get_player(self, player_name: str) -> Optional[SessionPlayer]:

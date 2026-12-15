@@ -54,3 +54,4 @@ class ShopRenderState:
     items: List[Tuple[Union[BombType, PowerupType, str], int]] = field(
         default_factory=list
     )
+    ready: List[Tuple[str, bool]] = field(default_factory=list)  # (name, ready)
