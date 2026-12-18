@@ -16,6 +16,7 @@ import arcade
 from renderer.lanibombers_window import LanibombersWindow
 from renderer.shop_renderer import ShopView
 from game_engine.shop import Shop
+from game_engine.shop_pricing import MarketType
 from uuid import UUID
 from game_engine.session_parser import SessionPlayer
 
@@ -53,6 +54,7 @@ def make_mock_players() -> list[SessionPlayer]:
         appearance=1,
         color=(0x00, 0x00, 0x8B),
         money=1500,
+        base_dig_power=1,
     )
     p1.dig_power = 25
     p1.inventory = [
@@ -73,6 +75,7 @@ def make_mock_players() -> list[SessionPlayer]:
             appearance=(i % 4) + 1,
             color=ENEMY_COLORS[i],
             money=random.randint(100, 1000),
+            base_dig_power=1,
         )
         enemy.dig_power = random.randint(5, 30)
         enemy.inventory = list(STARTER_INVENTORIES[i % len(STARTER_INVENTORIES)])
@@ -201,7 +204,7 @@ class EnemyAI:
 def main():
     players = make_mock_players()
 
-    shop = Shop(players, False)
+    shop = Shop(players, MarketType.STATIC)
 
     # preview
 
@@ -231,6 +234,7 @@ def main():
         shop_items=shop.items,
         cursor_positions=shop.cursor_positions,
         next_map_tiles=shop.tilemap,
+        next_map_pickups=shop.pickups,
         rounds_left=5,
     )
 
@@ -279,6 +283,7 @@ def main():
         shop.move(client_player.id, shop.items[cursor[0]][0])
 
     shopview.on_key_press = on_key_press  # type: ignore[assignment]
+    shopview.bind_input_callback(lambda symbol, modifiers: None)  # no server here
 
     window.show_view(shopview)
     arcade.run()

@@ -8,12 +8,16 @@ Modes:
 
 from __future__ import annotations
 
+from dataclasses import replace
+from threading import RLock
 import uuid
+from copy import deepcopy
 from typing import Dict, List, Optional, Callable
 
 import numpy as np
 
 from network_stack.bomber_network_server import BomberNetworkServer, ClientContext
+from network_stack.servers.transport_server import ServerAddressInUseError
 from network_stack.messages.messages import (
     Name,
     ChatText,
@@ -28,13 +32,15 @@ from network_stack.messages.messages import (
     Countdown,
     ClientConnectionStateMessage,
     ClientConnectionState,
+    LobbyPlayers,
+    JoinMode,
+    JoinReply,
 )
 from game_engine.clock import Clock
-from game_engine.entities import Direction
+from game_engine.entities import Direction, EntityState
 from game_engine.render_state import RenderState
 from game_engine.agent_state import Action
 from game_engine.input_queue import InputCommand
-
 
 # Action → Direction mapping for movement commands. STOP and non-move
 # actions deliberately omitted (look-up returns None for them).
@@ -49,6 +55,7 @@ from game_engine import GameEngine
 from game_engine.sound_engine import SoundEngine
 from game_engine.render_state import SoundType
 from game_engine.session_parser import (
+    ScoringType,
     Session,
     SessionMapType,
     SessionPlayer,
@@ -58,6 +65,7 @@ from game_engine.random_map_generator import RandomMapGenerator
 from game_engine.state_machine import ServerState, ServerStateMachine
 from game_engine.shop import Shop
 from common.player_constants import BASE_DIGGING_POWER
+from game_engine.lighting_effects import LightingEffects
 
 
 class BomberServerBase:
@@ -80,6 +88,7 @@ class BomberServerBase:
         headless: bool,
         map_path: Optional[str],
         log: Optional[LogFn] = None,
+        use_lights: bool = False,
     ) -> None:
         self.log: LogFn = log or print
         self.state_machine = ServerStateMachine()
@@ -111,6 +120,12 @@ class BomberServerBase:
         self.MAX_PING_BUFFER = 1
 
         self.players: List[SessionPlayer] = []
+        self.pending_players: dict[str, SessionPlayer] = {}
+        self._disconnected_players: dict[str, SessionPlayer] = {}
+        self._admission_lock = RLock()
+        self._shop_info: SessionInfo | None = None
+        self._latest_game_state: GameState | None = None
+        self._countdown: int | None = None
 
         self.shop: Optional[Shop] = None
         self.shop_complete = False
@@ -125,6 +140,16 @@ class BomberServerBase:
         # Keep False for curses UI, otherwise prints corrupt the screen.
         self.debug_prints = False
         self.end_screen_wait_time = 5
+
+        # If DMX enabled lights are connected:
+        self.lobby_alert = False
+        self.nuke_warning = False
+        self.use_lights = use_lights
+        if self.use_lights:
+            self.lighting_fx = LightingEffects()
+            self.lighting_fx.start()
+        else:
+            self.lighting_fx = None
 
     ##################
     # Networking lifecycle
@@ -141,7 +166,13 @@ class BomberServerBase:
 
         self.server.start()
         self._networking_started = True
-        self.log("Server networking started.")
+
+        from network_stack.shared.web_utils import get_local_ip
+        from common.logger import get_logger
+
+        ip = get_local_ip()
+        get_logger().info(f"Server listening on {ip}:{self.server.port}")
+        self.log(f"Server networking started ({ip}:{self.server.port}).")
 
     def _stop_networking(self) -> None:
         """
@@ -178,6 +209,9 @@ class BomberServerBase:
         disconnects clients, stops networking, clears transient state, and
         moves the state machine to STOPPED.
         """
+        with self._admission_lock:
+            self.state_machine.stop()
+
         if self.engine is not None:
             try:
                 self.engine.stop()
@@ -194,7 +228,13 @@ class BomberServerBase:
         for player in self.players:
             player.created = False
 
-        self.players.clear()
+        with self._admission_lock:
+            self.players.clear()
+            self.pending_players.clear()
+            self._disconnected_players.clear()
+            self._shop_info = None
+            self._latest_game_state = None
+            self._countdown = None
         self.pings.clear()
         self.average_ping = -1
         self.ping_count = 0
@@ -204,7 +244,10 @@ class BomberServerBase:
         self._stop_networking()
 
         self.session.reset()
-        self.state_machine.stop()
+        self.rounds_left = self.session.rounds_left()
+
+        if self.use_lights:
+            self.lighting_fx.stop_fx()
 
     def _handle_stop_server_request(self) -> bool:
         if self.state == ServerState.STOPPED:
@@ -221,8 +264,8 @@ class BomberServerBase:
     ##################
 
     def run_forever(self) -> None:
-        self.ui_start()
         try:
+            self.ui_start()
             while not self.ui_should_quit():
                 self.ui_tick()
 
@@ -230,8 +273,36 @@ class BomberServerBase:
                     continue
 
                 self.run_state()
+        except ServerAddressInUseError as exc:
+            # Port already taken (another server is up on this subnet). Report it
+            # clearly and shut down instead of leaving a dead reactor thread.
+            self.ui_fatal_error(str(exc))
         finally:
-            self.ui_stop()
+            try:
+                self._shutdown_app()
+            finally:
+                self.ui_stop()
+
+    def _shutdown_app(self) -> None:
+        """Release long-lived workers when the server application exits."""
+        try:
+            if self.engine is not None:
+                self.engine.stop()
+                self.engine = None
+        finally:
+            try:
+                if self.sound_engine is not None:
+                    self.sound_engine.stop_all()
+                    self.sound_engine = None
+            finally:
+                try:
+                    self._stop_networking()
+                finally:
+                    if self.use_lights:
+                        # Unlike stop_server(), application shutdown is final.
+                        # The DMX worker is non-daemon and must be joined or
+                        # Python cannot exit.
+                        self.lighting_fx.stop()
 
     def run_state(self) -> None:
         state = self.state_machine.get_state()
@@ -292,12 +363,22 @@ class BomberServerBase:
     def ui_stop_server_requested(self) -> bool:
         return False
 
+    def ui_fatal_error(self, message: str) -> None:
+        """Surface a fatal error to the user before shutdown.
+
+        Default logs it; GUI UIs override to show a blocking dialog so the
+        message is seen even though the window closes immediately afterwards.
+        """
+        self.log(message)
+
     ##################
     # Rendering
     ##################
 
     def render_callback(self, state: RenderState) -> None:
-        self.server.broadcast(GameState.from_render(state), None)  # type: ignore
+        snapshot = GameState.from_render(state)
+        self._latest_game_state = snapshot
+        self.server.broadcast(snapshot)
 
     def get_render_state(self) -> Optional[RenderState]:
         """Returns RenderState with dimensions and sprite indices."""
@@ -356,8 +437,9 @@ class BomberServerBase:
                 self.engine = None
                 self.sound_engine = None
 
-                self._start_networking()
-                self.state_machine.update()
+                with self._admission_lock:
+                    self._start_networking()
+                    self.state_machine.update()
                 return
 
             Clock.sleep(0.1)
@@ -368,9 +450,19 @@ class BomberServerBase:
 
     def run_lobby(self) -> None:
         ready = False
+        player_msg_time = 1.0
+        prev = -1
+        if self.use_lights:
+            self.lighting_fx.server()
 
         while not ready and not self.ui_should_quit():
             self.ui_tick()
+
+            if prev < 0:
+                prev = Clock.now()
+            else:
+                if Clock.now() - prev > player_msg_time:
+                    self.server.broadcast(LobbyPlayers(players=self.players))
 
             if self._handle_stop_server_request():
                 return
@@ -384,11 +476,27 @@ class BomberServerBase:
         if ready:
             self.state_machine.update()
 
+    def toggle_lobby_alert(self) -> None:
+        if self.lobby_alert:
+            self.unset_lobby_alert()
+        else:
+            self.set_lobby_alert()
+
+    def set_lobby_alert(self) -> None:
+        self.lobby_alert = True
+        if self.use_lights:
+            self.lighting_fx.server_alert()
+
+    def unset_lobby_alert(self) -> None:
+        self.lobby_alert = False
+        if self.use_lights:
+            self.lighting_fx.server()
+
     ##################
     # Map/session
     ##################
 
-    def generate_next_map(self) -> None:
+    def generate_next_map(self) -> SessionInfo:
         self.rounds_left = self.session.rounds_left()
         next_map = self.session.get_next_map()
 
@@ -409,81 +517,138 @@ class BomberServerBase:
                 next_map.room_chance,
             )
 
-        info = SessionInfo(
+        return SessionInfo(
             rounds_left=self.rounds_left,
             width=self.map_data.width,
             height=self.map_data.height,
             tilemap=GameEngine.tilemap_to_numpy(self.map_data.tiles),
             pickups=self.map_data.treasures,
         )
-        self.server.broadcast(info, None)
 
     ##################
     # Shop
     ##################
 
     def run_shop(self) -> None:
-        self.generate_next_map()
-        self.shop_complete = False
-        self._update_shop()
-        self._send_shop()
+        info = self.generate_next_map()
+        with self._admission_lock:
+            self.players.extend(self._take_pending_players())
+            self.shop_complete = False
+            self._update_shop()
+            self._shop_info = info
+            self.server.broadcast(info)
+            self._send_shop()
 
-        while not self.shop_complete and not self.ui_should_quit():
+        if self.use_lights:
+            self.lighting_fx.shop()
+
+        while not self.ui_should_quit():
             self.ui_tick()
 
             if self._handle_stop_server_request():
                 return
 
-            Clock.sleep(1)
+            with self._admission_lock:
+                if self.shop_complete:
+                    self._shop_info = None
+                    self.state_machine.update()
+                    return
 
-        if self.shop_complete:
-            self.state_machine.update()
+            Clock.sleep(1)
 
     def _update_shop(self) -> None:
         if self.shop is None:
             self.shop = Shop(
                 players=self.players,
-                dynamic_pricing=self.session.floating_market,
+                market_type=self.session.floating_market,
+                market_increment=self.session.market_increment,
+                market_parameters=self.session.market_parameters,
             )
         else:
             self.shop.players = self.players
             self.shop.reset_shop()
+        self.shop.on_shop_start()
 
     def _send_shop(self) -> None:
         if self.shop is None:
             return
-        self.server.broadcast(ShopState.from_shop(self.shop), None)
+        self.server.broadcast(deepcopy(ShopState.from_shop(self.shop)))
 
     ##################
     # Game
     ##################
 
     def start_game(self) -> None:
-        assert self.map_data is not None
+        with self._admission_lock:
+            assert self.map_data is not None
 
-        self.engine = GameEngine(
-            self.map_data.width,
-            self.map_data.height,
-            spawn_type=self.session.spawn_type,
-            max_round_time=self.session.round_time,
-        )
-        self.engine.set_render_callback(self.render_callback)
-        self.engine.load_map(self.map_data)
-        self.engine.set_starting_points(num_players=len(self.players))
+            self.engine = GameEngine(
+                self.map_data.width,
+                self.map_data.height,
+                spawn_type=self.session.spawn_type,
+                max_round_time=self.session.round_time,
+                lighting_fx=self.lighting_fx,
+            )
+            self.engine.set_render_callback(self.render_callback)
+            self.engine.load_map(self.map_data)
+            if self.players:
+                self.engine.set_starting_points(num_players=len(self.players))
+            else:
+                self.engine.running = False
 
-        self.sound_engine = (
-            SoundEngine(music_volume=0.5, fx_volume=1.0) if not self.headless else None
-        )
+            self.sound_engine = (
+                SoundEngine(music_volume=0.5, fx_volume=1.0)
+                if not self.headless
+                else None
+            )
 
-        for player in self.players:
-            if not player.created:
-                self.create_game_player(player)
-                player.created = True
+            for player in self.players:
+                if not player.created:
+                    self.create_game_player(player)
+                    player.created = True
 
-        self.render_callback(self.engine.get_render_state())
+            self.render_callback(self.engine.get_render_state())
         self.run_game()
 
     def run_game(self) -> None:
+        assert self.engine is not None
+        if self.engine.running:
+            self._at_round_start()
+
+        if self.use_lights:
+            self.lighting_fx.game()
+
+        while self.engine.running and not self.ui_should_quit():
+            self.ui_tick()
+
+            if self._handle_stop_server_request():
+                return
+
+            render_state = self.engine.get_render_state()
+            self.render_callback(render_state)
+
+            if self.use_lights:
+                nuke_found = False
+                for bomb in render_state.bombs:
+                    if bomb.bomb_type == BombType.NUKE:
+                        nuke_found = True
+                        break
+                if nuke_found:
+                    if not self.nuke_warning:
+                        self.lighting_fx.nuke_warning()
+                        self.nuke_warning = True
+                else:
+                    if self.nuke_warning:
+                        self.lighting_fx.game()
+                        self.nuke_warning = False
+
+            Clock.sleep(1)
+
+        self.engine.stop()
+
+        self._at_round_end()
+
+    def _at_round_start(self) -> None:
         assert self.engine is not None
 
         self.game_on_countdown = True
@@ -503,7 +668,10 @@ class BomberServerBase:
 
             if new_count != count:
                 count = new_count
+                self._countdown = count
                 self.server.broadcast(Countdown(count=count))
+                if self.use_lights:
+                    self.lighting_fx.countdown()
 
             # Broadcast render state every tick so inventory selections
             # made via on_select during the countdown become visible to
@@ -514,41 +682,39 @@ class BomberServerBase:
             Clock.sleep(0.1)
 
         self.engine.start()
+        self._countdown = None
         self.game_on_countdown = False
 
-        while self.engine.running and not self.ui_should_quit():
-            self.ui_tick()
+    def _at_round_end(self) -> None:
+        with self._admission_lock:
+            assert self.engine is not None
+            quit_session = self.session.session_complete()
 
-            if self._handle_stop_server_request():
-                return
+            for player in self.players:
+                player.created = False
 
-            render_state = self.engine.get_render_state()
-            self.server.broadcast(GameState.from_render(render_state), None)
+                gp = self.engine.get_player_by_name(player.name)
+                if gp is not None:
+                    player.inventory = gp.inventory
+                    player.money = gp.money
+                    player.tools = {}
+                    player.dig_power = BASE_DIGGING_POWER
+                    player.max_health = 100
 
-            Clock.sleep(1)
+            points_by_name = self.score_players()
+            for player in self.players:
+                if not quit_session:
+                    player.money += self.session.money_inject
+                player.score += points_by_name[player.name]
 
-        self.engine.stop()
+            self.engine = None
+            self._latest_game_state = None
+            self._countdown = None
 
-        points_by_name = self.score_players()
-
-        for player in self.players:
-            player.created = False
-
-            gp = self.engine.get_player_by_name(player.name)
-            if gp is not None:
-                player.inventory = gp.inventory
-                player.money = gp.money
-                player.tools = {}
-                player.dig_power = BASE_DIGGING_POWER
-                player.max_health = 100
-
-            player.score += points_by_name[player.name]
-
-        self.engine = None
+            self.state_machine.update(quit=quit_session)
         self.ui_show_scores()
-
-        quit_session = self.session.session_complete()
-        self.state_machine.update(quit=quit_session)
+        if self.use_lights:
+            self.lighting_fx.stop_fx()
 
         if quit_session:
             info = SessionInfo(
@@ -561,6 +727,18 @@ class BomberServerBase:
             self.server.broadcast(info, None)
 
     def score_players(self) -> Dict[str, int]:
+        match self.session.scoring_type:
+            case ScoringType.SURVIVAL:
+                return self._score_survival()
+            case ScoringType.DEATHMATCH:
+                return self._score_deathmatch()
+            case ScoringType.TREASURE_HUNT:
+                return self._score_treasure_hunt()
+            case ScoringType.COMBO:
+                return self._score_combo()
+        raise ValueError(f"Unsupported scoring type: {self.session.scoring_type}")
+
+    def _score_survival(self) -> Dict[str, int]:
         """
         Survivors get max points.
 
@@ -596,16 +774,75 @@ class BomberServerBase:
 
         return points_by_name
 
+    def _score_deathmatch(self) -> Dict[str, int]:
+        assert self.engine is not None
+        points_by_name: Dict[str, int] = {}
+
+        for player in self.players:
+            kills = self.engine.player_kills.get(player.id, 0)
+            if self.session.count_monster_kills:
+                kills += self.engine.monster_kills.get(player.id, 0)
+            points_by_name[player.name] = kills
+
+        return points_by_name
+
+    def _score_treasure_hunt(self) -> Dict[str, int]:
+        points_by_name: Dict[str, int] = {}
+
+        for player in self.players:
+            points_by_name[player.name] = player.money // 100
+
+        return points_by_name
+
+    def _score_combo(self) -> Dict[str, int]:
+        survivor_points = self._score_survival()
+        kill_points = self._score_deathmatch()
+        money_points = self._score_treasure_hunt()
+
+        points_by_name: Dict[str, int] = {}
+
+        for player in self.players:
+            survive = survivor_points[player.name]
+            kills = kill_points[player.name]
+            money = money_points[player.name]
+            points_by_name[player.name] = int(
+                self.session.weight_survival * survive
+                + self.session.weight_kill * kills
+                + self.session.weight_money * money
+            )
+
+        return points_by_name
+
     def get_scoreboard_rows(self) -> List[tuple[str, int]]:
         rows = [(p.name, int(p.score)) for p in self.players]
         rows.sort(key=lambda row: row[1], reverse=True)
         return rows
+
+    def kick_player(self, player: SessionPlayer) -> bool:
+        with self._admission_lock:
+            connected = (
+                player in self.players
+                or self.pending_players.get(player.name) is player
+            )
+            return connected and self.server.disconnect_player(player.name)
 
     def end_game(self) -> None:
         self.ui_show_end_message()
 
         start = Clock.now()
         dt = Clock.now() - start
+
+        if self.use_lights:
+            max_points = -1
+            winner = None
+            for p in self.players:
+                if p.score > max_points:
+                    max_points = p.score
+                    winner = p
+
+            self.lighting_fx.stop_fx()
+            if winner is not None:
+                self.lighting_fx.win(winner.color[0], winner.color[1], winner.color[2])
 
         while dt < self.end_screen_wait_time and not self.ui_should_quit():
             self.ui_tick()
@@ -620,43 +857,42 @@ class BomberServerBase:
 
         self.server.disconnect_all()
         self._stop_networking()
-        self.session.reset()
-        self.state_machine.update()
-
-    def update_state(self) -> None:
-        if not self.state.running():
-            return
-        if self.engine is None:
-            return
-
-        while True:
-            self.engine.update_player_state()
-            Clock.sleep(0.1)
+        with self._admission_lock:
+            self.pending_players.clear()
+            self._disconnected_players.clear()
+            self.session.reset()
+            self.rounds_left = self.session.rounds_left()
+            self.state_machine.update()
+        if self.use_lights:
+            self.lighting_fx.stop_fx()
 
     ##################
     # Networking callbacks
     ##################
 
     def on_control(self, msg: ClientControl, ctx: ClientContext) -> None:
-        current_state = self.state_machine.get_state()
+        with self._admission_lock:
+            if ctx.name is None or ctx.name in self.pending_players:
+                return
 
-        if current_state == ServerState.GAME:
-            if not self.game_on_countdown:
-                self._on_control_game(msg, ctx)
-        elif current_state == ServerState.SHOP:
-            self._on_control_shop(msg, ctx)
+            if self.state == ServerState.SHOP:
+                if self._shop_info is not None and not self.shop_complete:
+                    self._on_control_shop(msg, ctx)
+                return
+
+            if self.state != ServerState.GAME or self.game_on_countdown:
+                return
+
+        self._on_control_game(msg, ctx)
 
     def _on_control_shop(self, msg: ClientControl, ctx: ClientContext) -> None:
-        if self.shop is None:
+        if self.shop is None or ctx.name is None:
             return
 
         cmd: Action = msg.command  # type: ignore
         assert isinstance(cmd, Action)
 
-        player = None
-        if ctx.state.name is not None:
-            player = self.get_player(ctx.state.name)
-
+        player = self.shop.get_player(ctx.name)
         if player is None:
             return
 
@@ -666,24 +902,23 @@ class BomberServerBase:
         if cmd == Action.FIRE:
             self.shop.purchase_current(player.id)
 
+        if cmd == Action.STOP:
+            self.shop.sell_current(player.id)
+
         self.shop_complete = self.shop.all_done
         self._send_shop()
 
     def _on_control_game(self, msg: ClientControl, ctx: ClientContext) -> None:
-        if not self.state.running():
-            return
-        if self.engine is None:
+        engine = self.engine
+        if self.state != ServerState.GAME or ctx.name is None or engine is None:
             return
 
-        if ctx.state.name is not None:
-            player = self.engine.get_player_by_name(ctx.state.name)
-        else:
-            player = self.engine.get_player_by_name("unnamed")
+        player = engine.get_player_by_name(ctx.name)
 
         if player is None:
             return
 
-        if player.state == "dead":
+        if player.state == EntityState.DEAD:
             return
 
         cmd: Action = msg.command  # type: ignore
@@ -698,16 +933,16 @@ class BomberServerBase:
             # engine thread via change_entity_direction.
             intended_direction = _ACTION_TO_DIRECTION.get(cmd)
             if cmd == Action.STOP:
-                if player.state == "idle":
+                if player.state == EntityState.IDLE:
                     return
             elif (
                 intended_direction is not None
                 and player.direction == intended_direction
-                and player.state == "walk"
+                and player.state == EntityState.WALK
             ):
                 return
 
-            self.engine.input_queue.submit(
+            engine.input_queue.submit(
                 InputCommand(
                     entity=player,
                     action=cmd,
@@ -720,7 +955,7 @@ class BomberServerBase:
             if cmd == Action.FIRE:
                 bomb = player.plant_bomb()
                 if bomb is not None:
-                    self.engine.input_queue.submit(
+                    engine.input_queue.submit(
                         InputCommand(
                             entity=player,
                             action=cmd,
@@ -730,30 +965,23 @@ class BomberServerBase:
                     )
 
             elif cmd == Action.REMOTE:
-                self.engine.input_queue.submit(
+                engine.input_queue.submit(
                     InputCommand(entity=player, action=cmd, timestamp=now)
                 )
 
     def on_select(self, msg: ClientSelect, ctx: ClientContext) -> None:
-        if not self.state.running():
-            return
-        if self.engine is None:
+        engine = self.engine
+        if self.state != ServerState.GAME or ctx.name is None or engine is None:
             return
 
-        if ctx.state.name is not None:
-            player = self.engine.get_player_by_name(ctx.state.name)
-        else:
-            player = self.engine.get_player_by_name("unnamed")
-
+        player = engine.get_player_by_name(ctx.name)
         if player is None:
             return
 
-        all_types = list(BombType)
-
-        if msg.bomb_type < 0 or msg.bomb_type >= len(all_types):
+        try:
+            target_type = BombType(msg.bomb_type)
+        except ValueError:
             return
-
-        target_type = all_types[msg.bomb_type]
 
         player.select(target_type)
 
@@ -784,25 +1012,102 @@ class BomberServerBase:
             for key in oldest_keys:
                 self.pings.pop(key, None)
 
+    def _join_starting_values(self) -> tuple[int, int]:
+        if not self.players or self.rounds_left == len(self.session.maps):
+            return self.session.starting_money, 0
+        money = sum(player.money for player in self.players) // len(self.players)
+        score = min(player.score for player in self.players) - 1
+        return money, score
+
+    def _take_pending_players(self) -> list[SessionPlayer]:
+        players = list(self.pending_players.values())
+        if players:
+            money, score = self._join_starting_values()
+            for player in players:
+                if self._disconnected_players.pop(player.name, None) is not None:
+                    self.server.log.info(
+                        "Restored %s in the shop (score=%d, money=%d, inventory=%s)",
+                        player.name, player.score, player.money, player.inventory,
+                    )
+                else:
+                    player.money = money
+                    player.score = score
+        self.pending_players.clear()
+        return players
+
     def on_name(self, msg: Name, ctx: ClientContext) -> None:
-        ctx.name = msg.name  # type: ignore
+        with self._admission_lock:
+            if ctx.name is not None:
+                return
 
-        player_name = msg.name
-        player_color = msg.color
-        player_appearance = msg.appearance_id
+            name = msg.name
+            if not self.state.running():
+                rejection = "Session is unavailable"
+            elif name in self.pending_players or any(
+                player.name == name for player in self.players
+            ):
+                rejection = "name taken"
+            else:
+                rejection = None
 
-        self.players.append(
-            SessionPlayer(
-                name=player_name,
-                color=player_color,
-                appearance=player_appearance,
-                money=self.session.starting_money,
-            )
-        )  # type: ignore
+            if rejection is not None:
+                ctx.send(
+                    ClientConnectionStateMessage(
+                        ClientConnectionState.DISCONNECTED, msg=rejection
+                    )
+                )
+                return
 
-        self.server.send_to_client(
-            ctx, ClientConnectionStateMessage(ClientConnectionState.CONNECTED)
-        )
+            player = self._disconnected_players.get(name)
+            returning = player is not None
+            if player is None:
+                player = SessionPlayer(
+                    name=name,
+                    color=msg.color,
+                    appearance=msg.appearance_id,
+                    money=self.session.starting_money,
+                    base_dig_power=self.session.base_dig_power,
+                )
+            else:
+                player.color = msg.color
+                player.appearance = msg.appearance_id
+            ctx.name = name
+            if self.state == ServerState.GAME or (
+                self.state == ServerState.SHOP
+                and self._shop_info is not None
+                and self.shop_complete
+            ):
+                mode = JoinMode.SPECTATE
+                self.pending_players[name] = player
+            elif self.state == ServerState.SHOP:
+                mode = JoinMode.SHOP
+                if self._shop_info is not None and self.shop is not None:
+                    if returning:
+                        self._disconnected_players.pop(name)
+                    else:
+                        player.money, player.score = self._join_starting_values()
+                    self.shop.add_player(player)
+                else:
+                    self.pending_players[name] = player
+            else:
+                mode = JoinMode.LOBBY
+                self._disconnected_players.pop(name, None)
+                self.players.append(player)
+
+            ctx.send(ClientConnectionStateMessage(ClientConnectionState.CONNECTED))
+            ctx.send(JoinReply(mode))
+            if returning:
+                self.server.log.info(
+                    "Recognized reconnect for %s (mode=%s, score=%d, money=%d, inventory=%s)",
+                    name, mode.name, player.score, player.money, player.inventory,
+                )
+            if mode == JoinMode.SHOP and self._shop_info is not None:
+                ctx.send(self._shop_info)
+                self._send_shop()
+            elif mode == JoinMode.SPECTATE and self._latest_game_state is not None:
+                if self._countdown is not None:
+                    ctx.send(Countdown(count=self._countdown))
+                ctx.send(replace(self._latest_game_state, sounds=()))
 
     def create_game_player(self, session_player: SessionPlayer) -> None:
         assert self.engine is not None
@@ -856,19 +1161,46 @@ class BomberServerBase:
             self.show_ping_stats(avg_s)
 
     def on_disconnect(self, ctx: ClientContext) -> None:
-        name = ctx.name
+        with self._admission_lock:
+            name = ctx.name
+            if name is None or self.pending_players.pop(name, None) is not None:
+                return
 
-        if name is None:
-            return
+            player = next((player for player in self.players if player.name == name), None)
+            if player is None:
+                return
 
-        if self.state == ServerState.GAME and self.engine is not None:
-            self.engine.remove_player(name)
+            if self.state == ServerState.GAME and self.engine is not None:
+                game_player = self.engine.get_player_by_name(name)
+                if game_player is not None:
+                    player.money = game_player.money
+                    player.inventory = list(game_player.inventory)
+                    player.tools = {}
+                    player.dig_power = BASE_DIGGING_POWER
+                    player.max_health = 100
+                self.engine.remove_player(name)
 
-        if self.state == ServerState.SHOP and self.shop is not None:
-            self.shop.remove_player(name)
+            player.created = False
+            if self.state.running():
+                self._disconnected_players[name] = player
+                self.server.log.info(
+                    "Saved state for %s (score=%d, money=%d, inventory=%s)",
+                    name, player.score, player.money, player.inventory,
+                )
 
-        for player in list(self.players):
-            if player.name == name:
+            if (
+                self.state == ServerState.SHOP
+                and self._shop_info is not None
+                and self.shop is not None
+            ):
+                self.shop.remove_player(name)
+                if not self.players and self.pending_players:
+                    for pending_player in self._take_pending_players():
+                        self.shop.add_player(pending_player)
+                    self.server.broadcast(self._shop_info)
+                self.shop_complete = bool(self.players) and self.shop.all_done
+                self._send_shop()
+            else:
                 self.players.remove(player)
 
 

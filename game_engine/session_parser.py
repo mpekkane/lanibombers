@@ -1,4 +1,5 @@
 from __future__ import annotations
+from game_engine.shop_pricing import MarketParameters, MarketType, parse_market_increment
 from enum import IntEnum
 from typing import List, Tuple, Dict
 from common.config_reader import ConfigReader
@@ -14,6 +15,23 @@ class SessionMapType(IntEnum):
     LOAD = 1
 
 
+class ScoringType(IntEnum):
+    SURVIVAL = 0
+    DEATHMATCH = 1
+    TREASURE_HUNT = 2
+    COMBO = 3
+
+    def to_string(self) -> str:
+        return self.name.replace("_", " ").capitalize()
+
+
+COMBO_WEIGHT_LABELS = {
+    "weight_survival": "Survival weight",
+    "weight_kill": "Kill weight",
+    "weight_money": "Treasure weight",
+}
+
+
 class SessionPlayer:
 
     def __init__(
@@ -22,6 +40,8 @@ class SessionPlayer:
         color: Tuple[int, int, int],
         appearance: int,
         money: int,
+        base_dig_power: int,
+        score: int = 0
     ) -> None:
         self.id: UUID = uuid4()
         self.name = name
@@ -31,9 +51,9 @@ class SessionPlayer:
         self.money = money
         self.inventory: List[Tuple[BombType, int]] = []
         self.tools: Dict[ToolType, int] = {}
-        self.dig_power = BASE_DIGGING_POWER
+        self.dig_power = base_dig_power
         self.max_health = 100
-        self.score = 0
+        self.score = score
 
     def to_player(self) -> Player:
         return Player(
@@ -82,21 +102,39 @@ class Session:
     def __init__(
         self,
         starting_money: int,
-        floating_market: bool,
+        floating_market: MarketType,
         damage_multiplier: float,
         speed_multiplier: float,
         spawn_type: SpawnType,
         maps: List[SessionMap],
-        round_time: int
+        round_time: int,
+        money_inject: int,
+        base_dig_power: int,
+        scoring_type: ScoringType = ScoringType.SURVIVAL,
+        weight_survival: float = 1.0,
+        weight_kill: float = 1.0,
+        weight_money: float = 1.0,
+        count_monster_kills: bool = True,
+        market_increment: int = 1,
+        market_parameters: MarketParameters = MarketParameters(),
     ) -> None:
         self.valid = True
         self.starting_money = starting_money
         self.floating_market = floating_market
+        self.market_increment = market_increment
+        self.market_parameters = market_parameters
         self.damage_multiplier = damage_multiplier
         self.speed_multiplier = speed_multiplier
         self.spawn_type = spawn_type
         self.round_time = round_time
         self.maps = maps
+        self.money_inject = money_inject
+        self.base_dig_power = base_dig_power
+        self.scoring_type = scoring_type
+        self.weight_survival = weight_survival
+        self.weight_kill = weight_kill
+        self.weight_money = weight_money
+        self.count_monster_kills = count_monster_kills
         self._current_map = 0
 
     def get_next_map(self) -> SessionMap:
@@ -115,7 +153,9 @@ class Session:
 
     @staticmethod
     def get_dummy() -> Session:
-        session = Session(0, False, 0, 0, SpawnType.EDGES, [])
+        session = Session(
+            0, MarketType.STATIC, 0, 0, SpawnType.EDGES, [], 60, 0, BASE_DIGGING_POWER
+        )
         session.valid = False
         return session
 
@@ -125,11 +165,21 @@ class Session:
         if not config.config:
             return Session.get_dummy()
         starting_money = config.get_config_mandatory("starting_money", int)
-        floating_market = config.get_config_mandatory("floating_market", bool)
+        floating_market = config.get_config_def(
+            "floating_market", MarketType.from_config, MarketType.STATIC
+        )
         damage_multiplier = config.get_config_mandatory("damage_multiplier", float)
         speed_multiplier = config.get_config_mandatory("speed_multiplier", float)
         spawn_type = config.get_config_mandatory("spawn_type", int)
         round_time = config.get_config_mandatory("round_time", int)
+        money_inject = config.get_config_mandatory("money_inject", int)
+        base_dig_power = config.get_config_def(
+            "base_dig_power", int, BASE_DIGGING_POWER
+        )
+
+        scoring_type = config.get_config_def(
+            "scoring_type", ScoringType, ScoringType.SURVIVAL
+        )
 
         maps = []
         raw_maps = config.get_config_mandatory("maps", list)
@@ -175,6 +225,15 @@ class Session:
             SpawnType(spawn_type),
             maps,
             round_time,
+            money_inject,
+            base_dig_power,
+            market_parameters=MarketParameters.from_config(config.config),
+            market_increment=config.get_config_def("market_increment", parse_market_increment, 1),
+            scoring_type=scoring_type,
+            weight_survival=config.get_config_def("weight_survival", float, 1.0),
+            weight_kill=config.get_config_def("weight_kill", float, 1.0),
+            weight_money=config.get_config_def("weight_money", float, 1.0),
+            count_monster_kills=config.get_config_def("count_monster_kills", bool, True),
         )
 
     @staticmethod
@@ -186,11 +245,13 @@ class Session:
             maps.append(SessionMap(SessionMapType.RANDOM))
         session = Session(
             starting_money=500,
-            floating_market=False,
+            floating_market=MarketType.STATIC,
             damage_multiplier=1.0,
             speed_multiplier=1.0,
             spawn_type=SpawnType.EDGES,
             maps=maps,
             round_time=60,
+            money_inject=0,
+            base_dig_power=BASE_DIGGING_POWER,
         )
         return session

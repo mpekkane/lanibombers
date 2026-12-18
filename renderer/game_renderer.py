@@ -15,6 +15,7 @@ from renderer.entity_renderer import EntityRenderer
 from renderer.header_renderer import HeaderRenderer
 from renderer.margin_renderer import MarginRenderer
 from renderer.bitmap_text import BitmapText
+from renderer.offscreen_indicators import indicator_rect
 from game_engine.render_state import RenderState, ExplosionVisual
 from game_engine.entities.dynamic_entity import DynamicEntity
 from game_engine.entities.player import Player
@@ -43,6 +44,10 @@ VIEWPORT_HEIGHT = 45  # Visible tiles vertically
 # zoom 12 matches the visual weight of the previous arcade font_size=100.
 COOL_TEXT_ZOOM = 12
 
+# Stripes on the play-area border pointing at off-screen players (before zoom)
+INDICATOR_LENGTH = 10
+INDICATOR_THICKNESS = 2
+
 
 # ============================================================================
 # Renderer
@@ -66,9 +71,11 @@ class GameView(arcade.View):
         show_stats: bool = False,
         show_grid: bool = True,
         item_hotkeys: Optional[Dict[BombType, str]] = None,
+        spectating: bool = False,
     ):
         super().__init__()
         self.client_player_name = client_player_name
+        self.spectating = spectating
         self.item_hotkeys = item_hotkeys or {}
         self.show_stats = show_stats
         self.render_state_function = render_state_function
@@ -131,6 +138,14 @@ class GameView(arcade.View):
         self.margin_renderer = MarginRenderer(
             self.zoom, self.window.height, self.client_player_name
         )
+        if self.spectating:
+            font = self.margin_renderer.bitmap_text
+            label = "Spectating"
+            self.spectator_label = font.create_text_sprites(
+                label,
+                (self.window.width - font.get_text_width(label)) / 2,
+                self.window.height - self.zoom,
+            )
 
         # Calculate y offset for UI space at top
         self.ui_offset = UI_TOP_MARGIN * self.zoom
@@ -186,6 +201,8 @@ class GameView(arcade.View):
         self._flash_sprite_list = arcade.SpriteList()
         self._flash_sprite_list.append(self._flash_sprite)
 
+        self._indicators: List[Tuple[Tuple[float, float, float, float], tuple]] = []
+
     def on_update(self, delta_time: float):
         """Poll server and update tilemap"""
         if self.window.connection_state == ClientConnectionState.DISCONNECTED:
@@ -194,7 +211,14 @@ class GameView(arcade.View):
             return
 
         state = self.render_state_function()
-        if not state.running:
+        if self.spectating:
+            if self.window.session_end:
+                self.window.view_complete(ClientStateAction.END)
+                return
+            if self.window.shop_ready():
+                self.window.view_complete()
+                return
+        elif not state.running:
             if not self.closing:
                 self.closing = True
             else:
@@ -215,6 +239,10 @@ class GameView(arcade.View):
 
         # Store base camera position before shake is applied
         self._cam_position = (cam_x, cam_y)
+
+        self._indicators = self.offscreen_indicators(
+            state.players, client_player, cam_x, cam_y, state.height
+        )
 
         # Detect nuke explosions and latch start time
         if np.any(state.explosions == ExplosionVisual.NUKE):
@@ -293,10 +321,40 @@ class GameView(arcade.View):
         Returns:
             The client's player entity, or None if not found
         """
+        if self.spectating:
+            return next((player for player in players if player.is_alive()), None)
         for player in players:
             if player.name == self.client_player_name:
                 return player
         return None
+
+    def offscreen_indicators(
+        self,
+        players: List[Player],
+        followed: Optional[Player],
+        cam_x: float,
+        cam_y: float,
+        map_height: int,
+    ) -> List[Tuple[Tuple[float, float, float, float], tuple]]:
+        """Border stripe and color for each living player outside the view."""
+        tile_px = SPRITE_SIZE * self.zoom
+        indicators = []
+        for player in players:
+            if player is followed or not player.is_alive():
+                continue
+            dx = player.x * tile_px - cam_x
+            dy = (map_height - player.y) * tile_px - cam_y
+            rect = indicator_rect(
+                dx,
+                dy,
+                self.viewport_pixels_x,
+                self.viewport_pixels_y,
+                INDICATOR_LENGTH * self.zoom,
+                INDICATOR_THICKNESS * self.zoom,
+            )
+            if rect is not None:
+                indicators.append((rect, tuple(player.color)))
+        return indicators
 
     def calculate_camera_position(
         self, player_x: float, player_y: float, map_width: int, map_height: int
@@ -398,6 +456,10 @@ class GameView(arcade.View):
         self.ui_camera.use()
         self.header_renderer.on_draw(show_stats=not shaking and self.show_stats)
         self.margin_renderer.on_draw()
+        for (left, bottom, width, height), color in self._indicators:
+            arcade.draw_lbwh_rectangle_filled(left, bottom, width, height, color)
+        if self.spectating:
+            self.spectator_label.draw(pixelated=True)
 
         # Draw perf graphs without shake (stationary)
         if shaking and self.show_stats:
@@ -472,7 +534,9 @@ class GameView(arcade.View):
         self.input_callback_bound = True
 
     def on_key_press(self, symbol: int, modifiers: int):
-        if self.input_callback is not None:
+        if self.spectating and symbol == arcade.key.ESCAPE:
+            self.window.disconnect()
+        elif not self.spectating and self.input_callback is not None:
             self.input_callback(symbol, modifiers)
 
     def on_key_release(self, symbol: int, modifiers: int):

@@ -9,10 +9,14 @@ from pathlib import Path
 from typing import Optional, Any
 import tempfile
 import copy
+from dataclasses import asdict
 import yaml
 
 from common.config_reader import resource_path
-from game_engine.session_parser import Session
+from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from game_engine.shop_pricing import (
+    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+)
 from game_engine.spawn_points import SpawnType
 
 DEFAULT_RANDOM_PARAMS = {
@@ -82,6 +86,7 @@ class TkBomberServer(BomberServerBase):
         log_path: str = "logs/server.log",
         font_size: int = 24,
         ui_scale: float = 1.0,
+        use_lights: bool = False,
     ) -> None:
         self._quit_requested = False
         self._start_requested = False
@@ -148,7 +153,9 @@ class TkBomberServer(BomberServerBase):
         self.ping_var: Optional[tk.StringVar] = None
         self.footer_var: Optional[tk.StringVar] = None
 
-        self.players_list: Optional[tk.Listbox] = None
+        self.players_canvas: Optional[tk.Canvas] = None
+        self.players_rows: Optional[ttk.Frame] = None
+        self._player_rows_key: tuple | None = None
         self.log_text: Optional[tk.Text] = None
         self.start_button: Optional[ttk.Button] = None
         self.session_button: Optional[ttk.Button] = None
@@ -160,6 +167,7 @@ class TkBomberServer(BomberServerBase):
             headless,
             map_path,
             log=lambda _text: None,
+            use_lights=use_lights,
         )
 
         self.session_config = self._load_session_config_dict(self.session_path)
@@ -375,6 +383,13 @@ class TkBomberServer(BomberServerBase):
 
         self._stop_server_requested = False
         return True
+
+    def ui_fatal_error(self, message: str) -> None:
+        from common.logger import get_logger
+
+        get_logger().error(message)
+        if self.root is not None:
+            messagebox.showerror("Server error", message, parent=self.root)
 
     ##################
     # widget construction
@@ -955,29 +970,30 @@ class TkBomberServer(BomberServerBase):
         main.add(players_frame, weight=1)
         main.add(log_frame, weight=3)
 
-        self.players_list = tk.Listbox(
+        canvas = tk.Canvas(
             players_frame,
-            height=8,
-            font=self.base_font,
-            activestyle="none",
+            height=8 * self.base_font.metrics("linespace"),
             bg=self.panel_bg,
-            fg=self.text_fg,
-            selectbackground=self.selection_bg,
-            selectforeground="#000000",
-            relief=tk.FLAT,
             highlightthickness=1,
             highlightbackground=self.panel_border,
             borderwidth=0,
         )
-        self.players_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar = ttk.Scrollbar(players_frame, orient=tk.VERTICAL, command=canvas.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.configure(yscrollcommand=scrollbar.set)
 
-        players_scroll = ttk.Scrollbar(
-            players_frame,
-            orient=tk.VERTICAL,
-            command=self.players_list.yview,
+        rows = ttk.Frame(canvas)
+        rows_window = canvas.create_window((0, 0), window=rows, anchor="nw")
+        rows.bind(
+            "<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all"))
         )
-        players_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.players_list.config(yscrollcommand=players_scroll.set)
+        canvas.bind(
+            "<Configure>", lambda event: canvas.itemconfigure(rows_window, width=event.width)
+        )
+        rows.columnconfigure(0, weight=1)
+        self.players_canvas = canvas
+        self.players_rows = rows
 
         self.log_text = tk.Text(
             log_frame,
@@ -1060,11 +1076,17 @@ class TkBomberServer(BomberServerBase):
     def _default_session_config_dict(self) -> dict[str, Any]:
         return {
             "starting_money": getattr(self.session, "starting_money", 500),
-            "floating_market": getattr(self.session, "floating_market", False),
+            "floating_market": self.session.floating_market,
+            "market_increment": self.session.market_increment,
+            **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
             "spawn_type": SpawnType(getattr(self.session, "spawn_type", SpawnType.EDGES)),
+            "scoring_type": self.session.scoring_type,
+            "count_monster_kills": self.session.count_monster_kills,
+            **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
+            "money_inject": int(getattr(self.session, "money_inject", 500)),
             "maps": [],
         }
 
@@ -1072,15 +1094,20 @@ class TkBomberServer(BomberServerBase):
         config = copy.deepcopy(data)
 
         config.setdefault("starting_money", 500)
-        config.setdefault("floating_market", False)
         config.setdefault("damage_multiplier", 1.0)
         config.setdefault("speed_multiplier", 1.0)
         config.setdefault("spawn_type", SpawnType.EDGES)
+        config.setdefault("scoring_type", ScoringType.SURVIVAL)
         config.setdefault("round_time", 60)
+        config.setdefault("money_inject", 500)
         config.setdefault("maps", [])
 
         config["starting_money"] = int(config["starting_money"])
-        config["floating_market"] = bool(config["floating_market"])
+        config["floating_market"] = MarketType.from_config(
+            config.get("floating_market", MarketType.STATIC)
+        )
+        config.update(asdict(MarketParameters.from_config(config)))
+        config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -1089,7 +1116,12 @@ class TkBomberServer(BomberServerBase):
             config["spawn_type"] = SpawnType[spawn_type]
         else:
             config["spawn_type"] = SpawnType(spawn_type)
+        config["scoring_type"] = ScoringType(config["scoring_type"])
+        config["count_monster_kills"] = bool(config.get("count_monster_kills", True))
+        for key in COMBO_WEIGHT_LABELS:
+            config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
+        config["money_inject"] = int(config["money_inject"])
 
         if not isinstance(config["maps"], list):
             config["maps"] = []
@@ -1170,13 +1202,8 @@ class TkBomberServer(BomberServerBase):
         starting_money_var = tk.StringVar(
             value=str(self.session_config.get("starting_money", 500))
         )
-        floating_market_var = tk.StringVar(
-            value=(
-                "Yes"
-                if bool(self.session_config.get("floating_market", False))
-                else "No"
-            )
-        )
+        markets = {market.to_string(): market for market in MarketType}
+        market_var = tk.StringVar(value=self.session_config["floating_market"].to_string())
         damage_multiplier_var = tk.StringVar(
             value=str(self.session_config.get("damage_multiplier", 1.0))
         )
@@ -1186,12 +1213,56 @@ class TkBomberServer(BomberServerBase):
         spawn_type_var = tk.StringVar(
             value=self.session_config.get("spawn_type", SpawnType.EDGES).to_string()
         )
+        scoring_types = {scoring_type.to_string(): scoring_type for scoring_type in ScoringType}
+        scoring_type_var = tk.StringVar(
+            value=self.session_config.get("scoring_type", ScoringType.SURVIVAL).to_string()
+        )
         round_time_var = tk.StringVar(
             value=str(self.session_config.get("round_time", 60))
         )
+        money_inject_var = tk.StringVar(
+            value=str(self.session_config.get("money_inject", 500))
+        )
 
         self._session_editor_row(form, 0, "Starting money", starting_money_var)
-        self._session_editor_bool_row(form, 1, "Floating market", floating_market_var)
+        market_form = ttk.Frame(form)
+        market_form.grid(row=1, column=0, columnspan=2, sticky="ew")
+        market_form.columnconfigure(1, weight=1)
+        ttk.Label(market_form, text="Market type").grid(
+            row=0, column=0, sticky="w", pady=8, padx=(0, 16)
+        )
+        ttk.Combobox(
+            market_form, textvariable=market_var, values=list(markets),
+            state="readonly", width=20, font=self.base_font,
+        ).grid(row=0, column=1, sticky="ew", pady=8)
+        market_vars = {}
+        market_rows = {}
+        for row, (market, fields) in enumerate(MARKET_FIELDS.items(), start=1):
+            panel = ttk.Frame(market_form)
+            panel.grid(row=row, column=0, columnspan=2, sticky="ew")
+            panel.columnconfigure(1, weight=1)
+            market_rows[market] = panel
+            for index, (key, label) in enumerate(fields.items()):
+                if isinstance(self.session_config[key], bool):
+                    value = tk.BooleanVar(value=self.session_config[key])
+                    ttk.Checkbutton(panel, text=label, variable=value).grid(
+                        row=index, column=1, sticky="w", pady=8
+                    )
+                else:
+                    value = tk.StringVar(value=str(self.session_config[key]))
+                    self._session_editor_row(panel, index, label, value)
+                market_vars[key] = value
+
+        def update_market_visibility(*_args: str) -> None:
+            for market, panel in market_rows.items():
+                if markets[market_var.get()] == market:
+                    panel.grid()
+                else:
+                    panel.grid_remove()
+
+        market_var.trace_add("write", update_market_visibility)
+        update_market_visibility()
+
         self._session_editor_row(form, 2, "Damage multiplier", damage_multiplier_var)
         self._session_editor_row(form, 3, "Speed multiplier", speed_multiplier_var)
 
@@ -1212,7 +1283,45 @@ class TkBomberServer(BomberServerBase):
         )
         spawn_combo.grid(row=4, column=1, sticky="ew", pady=8)
 
-        self._session_editor_row(form, 5, "Round time", round_time_var)
+        ttk.Label(form, text="Scoring type").grid(
+            row=5, column=0, sticky="w", pady=8, padx=(0, 16)
+        )
+        ttk.Combobox(
+            form,
+            textvariable=scoring_type_var,
+            values=list(scoring_types),
+            state="readonly",
+            width=20,
+            font=self.base_font,
+        ).grid(row=5, column=1, sticky="ew", pady=8)
+
+        count_monster_kills_var = tk.BooleanVar(
+            value=self.session_config.get("count_monster_kills", True)
+        )
+        ttk.Checkbutton(
+            form, text="Count monster kills", variable=count_monster_kills_var
+        ).grid(row=6, column=1, sticky="w", pady=8)
+
+        weight_form = ttk.Frame(form)
+        weight_form.grid(row=7, column=0, columnspan=2, sticky="ew")
+        weight_form.columnconfigure(1, weight=1)
+        weight_vars = {}
+        for row, (key, label) in enumerate(COMBO_WEIGHT_LABELS.items()):
+            value = tk.StringVar(value=str(self.session_config.get(key, 1.0)))
+            weight_vars[key] = value
+            self._session_editor_row(weight_form, row, label, value)
+
+        def update_combo_weight_visibility(*_args: str) -> None:
+            if scoring_types[scoring_type_var.get()] == ScoringType.COMBO:
+                weight_form.grid()
+            else:
+                weight_form.grid_remove()
+
+        scoring_type_var.trace_add("write", update_combo_weight_visibility)
+        update_combo_weight_visibility()
+
+        self._session_editor_row(form, 8, "Round time", round_time_var)
+        self._session_editor_row(form, 9, "Money after each round", money_inject_var)
 
         form.columnconfigure(1, weight=1)
 
@@ -1239,11 +1348,16 @@ class TkBomberServer(BomberServerBase):
 
                 config = {
                     "starting_money": int(starting_money_var.get()),
-                    "floating_market": floating_market_var.get() == "Yes",
+                    "floating_market": markets[market_var.get()],
+                    **{key: value.get() for key, value in market_vars.items()},
                     "damage_multiplier": float(damage_multiplier_var.get()),
                     "speed_multiplier": float(speed_multiplier_var.get()),
                     "spawn_type": SpawnType.from_string(spawn_type_var.get()),
+                    "scoring_type": scoring_types[scoring_type_var.get()],
+                    "count_monster_kills": count_monster_kills_var.get(),
+                    **{key: float(value.get()) for key, value in weight_vars.items()},
                     "round_time": int(round_time_var.get()),
+                    "money_inject": int(money_inject_var.get()),
                     "maps": maps,
                 }
                 return self._normalize_session_config_dict(config)
@@ -1300,11 +1414,18 @@ class TkBomberServer(BomberServerBase):
             self.session_config = config
 
             starting_money_var.set(str(config["starting_money"]))
-            floating_market_var.set("Yes" if bool(config["floating_market"]) else "No")
+            market_var.set(config["floating_market"].to_string())
+            for key, value in market_vars.items():
+                value.set(config[key])
             damage_multiplier_var.set(str(config["damage_multiplier"]))
             speed_multiplier_var.set(str(config["speed_multiplier"]))
             spawn_type_var.set(config["spawn_type"].to_string())
+            scoring_type_var.set(config["scoring_type"].to_string())
+            count_monster_kills_var.set(config["count_monster_kills"])
+            for key, value in weight_vars.items():
+                value.set(str(config[key]))
             round_time_var.set(str(config["round_time"]))
+            money_inject_var.set(str(config["money_inject"]))
 
             maps_setter(config.get("maps", []))
 
@@ -2080,6 +2201,8 @@ class TkBomberServer(BomberServerBase):
         with path.open("w", encoding="utf-8") as f:
             serializable_config = self._normalize_session_config_dict(config)
             serializable_config["spawn_type"] = int(serializable_config["spawn_type"])
+            serializable_config["floating_market"] = int(serializable_config["floating_market"])
+            serializable_config["scoring_type"] = int(serializable_config["scoring_type"])
             yaml.dump(
                 serializable_config,
                 f,
@@ -2122,7 +2245,7 @@ class TkBomberServer(BomberServerBase):
         state = self.state_machine.get_state()
 
         self.state_var.set(state.name)
-        self.players_var.set(str(len(self.players)))
+        self.players_var.set(str(len(self.players) + len(self.pending_players)))
         self.rounds_var.set(str(self.rounds_left))
 
         if self.average_ping >= 0:
@@ -2135,44 +2258,49 @@ class TkBomberServer(BomberServerBase):
         self.footer_var.set(self._footer_text())
 
     def _update_players(self) -> None:
-        if self.players_list is None:
+        canvas, rows = self.players_canvas, self.players_rows
+        if canvas is None or rows is None:
             return
 
-        old_top = self.players_list.yview()[0]
+        players = sorted(self.players, key=lambda player: player.score, reverse=True)
+        spectators = list(self.pending_players.values())
+        players.extend(spectators)
+        rows_key = tuple((p.id, p.name, p.score, p.money, p in spectators) for p in players)
+        if rows_key == self._player_rows_key:
+            return
+        self._player_rows_key = rows_key
 
-        self.players_list.delete(0, tk.END)
+        old_top = canvas.yview()[0]
+        for child in rows.winfo_children():
+            child.destroy()
 
-        if not self.players:
-            self.players_list.insert(tk.END, "No players connected")
+        if not players:
+            ttk.Label(rows, text="No players connected").grid(sticky="w")
             return
 
-        rows = self.get_scoreboard_rows()
-
-        for i, (name, score) in enumerate(rows, start=1):
-            player = self._get_session_player_by_name(name)
-
-            if player is None:
-                line = f"{i:>2}. {name:<18} score={score:<4}"
+        for index, player in enumerate(players):
+            if player in spectators:
+                line = f"    {player.name:<18} spectating"
             else:
                 line = (
-                    f"{i:>2}. "
-                    f"{player.name:<18} "
-                    f"score={player.score:<4} "
-                    f"money={player.money:<4}"
+                    f"{index + 1:>2}. {player.name:<18} "
+                    f"score={player.score:<4} money={player.money:<4}"
                 )
+            ttk.Label(rows, text=line, font=self.base_font).grid(
+                row=index, column=0, sticky="w", padx=4
+            )
+            button = ttk.Button(rows, text="Kick")
+            button.configure(
+                command=lambda target=player, control=button: self._kick_player(target, control)
+            )
+            button.grid(row=index, column=1, sticky="e", padx=4)
 
-            self.players_list.insert(tk.END, line)
+        rows.update_idletasks()
+        canvas.yview_moveto(old_top)
 
-        try:
-            self.players_list.yview_moveto(old_top)
-        except tk.TclError:
-            pass
-
-    def _get_session_player_by_name(self, name: str):
-        for player in self.players:
-            if player.name == name:
-                return player
-        return None
+    def _kick_player(self, player: SessionPlayer, button: ttk.Button) -> None:
+        if self.kick_player(player):
+            button.state(["disabled"])
 
     def _update_log_tail(self) -> None:
         if self.log_text is None:

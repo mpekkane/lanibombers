@@ -310,14 +310,18 @@ class Tile(GameObject):
 
     # damage
     def take_damage(
-        self, amount: int, damage_type: Optional["ExplosionType"] = None
+        self, amount: float, damage_type: Optional["ExplosionType"] = None
     ) -> None:
-        """Take damage and update visual for bedrock tiles based on health."""
+        """Take damage and update visual for bedrock tiles based on health.
+
+        The amount can be fractional: an interrupted dig applies only the
+        completed part of the dig power (movement spec CMD-2).
+        """
         # Some tiles are indestructible
         if self.tile_type.value in INDESTRUCTIBLE_TILE_TYPES:
             return
 
-        damage = int(amount)
+        damage = float(amount)
 
         self.health = max(0, self.health - damage)
 

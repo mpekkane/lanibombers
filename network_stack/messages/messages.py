@@ -16,8 +16,10 @@ from game_engine.entities import Pickup, Bomb, DynamicEntity, Player, BombType
 from game_engine.render_state import RenderState
 from common.item_dictionary import PowerupType
 from game_engine.shop import Shop
+from game_engine.shop_pricing import MarketType
 from game_engine.session_parser import SessionPlayer
 from common.item_dictionary import ItemType
+from network_stack.encoding import encode, decode
 from uuid import UUID
 from enum import IntEnum
 
@@ -280,6 +282,7 @@ class ClientControl(Message):
     def from_bytes(cls, payload: bytes) -> ClientControl:
         return cls(Action(int.from_bytes(payload, "big")))
 
+
 @register_message
 @dataclass(frozen=True)
 class GameState(Message):
@@ -312,7 +315,7 @@ class GameState(Message):
             server_time=state.server_time,
             sounds=tuple(state.sounds),
             running=state.running,
-            round_time_left=state.round_time_left
+            round_time_left=state.round_time_left,
         )
 
     def to_render(self) -> RenderState:
@@ -328,7 +331,7 @@ class GameState(Message):
             server_time=self.server_time,
             sounds=list(self.sounds),
             running=self.running,
-            round_time_left=self.round_time_left
+            round_time_left=self.round_time_left,
         )
 
     def to_bytes(self) -> bytes:
@@ -337,21 +340,19 @@ class GameState(Message):
         b_height = self.height.to_bytes(1, "big")
         b_server_time = struct.pack("!d", self.server_time)  # 8 bytes double
         b_tilemap = self.tilemap.tobytes()
-        b_explosions = self.explosions.tobytes()
-        b_players = pickle.dumps(self.players)
-        b_monsters = pickle.dumps(self.monsters)
-        b_pickups = pickle.dumps(self.pickups)
-        b_bombs = pickle.dumps(self.bombs)
+        b_explosions = encode(self.explosions, big=True)
+
+        player_records = [player.to_bytes() for player in self.players]
+        b_players = b"".join(len(record).to_bytes(2, "big") + record for record in player_records)
+        b_monsters = b"".join(monster.to_bytes() for monster in self.monsters)
+        b_pickups = b"".join(pickup.to_bytes() for pickup in self.pickups)
+        b_bombs = b"".join(bomb.to_bytes() for bomb in self.bombs)
         b_sounds = bytes(self.sounds)
         b_running = int(self.running).to_bytes(1, "big")
         b_round_time_left = struct.pack("!d", self.round_time_left)
         # auxiliary data
-        b_num_players = len(self.players).to_bytes(1, "big")
-        b_num_monsters = len(self.monsters).to_bytes(1, "big")
-        b_num_pickups = len(self.pickups).to_bytes(1, "big")
-        b_num_bombs = len(self.bombs).to_bytes(1, "big")
-        b_tilemap_size = self.tilemap.size.to_bytes(4, "big")
-        b_explosions_size = self.explosions.size.to_bytes(4, "big")
+        b_tilemap_size = len(b_tilemap).to_bytes(4, "big")
+        b_explosions_size = len(b_explosions).to_bytes(4, "big")
         b_players_size = len(b_players).to_bytes(2, "big")
         b_monsters_size = len(b_monsters).to_bytes(2, "big")
         b_pickups_size = len(b_pickups).to_bytes(2, "big")
@@ -362,10 +363,6 @@ class GameState(Message):
             b_width
             + b_height
             + b_server_time
-            + b_num_players
-            + b_num_monsters
-            + b_num_pickups
-            + b_num_bombs
             + b_tilemap_size
             + b_explosions_size
             + b_players_size
@@ -389,50 +386,61 @@ class GameState(Message):
         width = int(payload[0])
         height = int(payload[1])
         (server_time,) = struct.unpack("!d", payload[2:10])
-        num_players = int(payload[10])
-        num_monsters = int(payload[11])
-        num_pickups = int(payload[12])
-        num_bombs = int(payload[13])
-        tilemap_size = int.from_bytes(payload[14:18], "big")
-        explosions_size = int.from_bytes(payload[18:22], "big")
-        players_size = int.from_bytes(payload[22:24], "big")
-        monsters_size = int.from_bytes(payload[24:26], "big")
-        pickups_size = int.from_bytes(payload[26:28], "big")
-        bombs_size = int.from_bytes(payload[28:30], "big")
-        sounds_size = int.from_bytes(payload[30:32], "big")
-        running = bool(int(payload[32]))
-        (round_time_left,) = struct.unpack("!d", payload[33:41])
-        start = 41
+        tilemap_size = int.from_bytes(payload[10:14], "big")
+        explosions_size = int.from_bytes(payload[14:18], "big")
+        players_size = int.from_bytes(payload[18:20], "big")
+        monsters_size = int.from_bytes(payload[20:22], "big")
+        pickups_size = int.from_bytes(payload[22:24], "big")
+        bombs_size = int.from_bytes(payload[24:26], "big")
+        sounds_size = int.from_bytes(payload[26:28], "big")
+        running = bool(int(payload[28]))
+        (round_time_left,) = struct.unpack("!d", payload[29:37])
+        start = 37
         stop = start + tilemap_size
-        tilemap = np.frombuffer(payload[start:stop], dtype=np.uint8).reshape(
-            (height, width)
-        )
+        if tilemap_size == width * height:
+            tilemap = np.frombuffer(payload[start:stop], dtype=np.uint8)
+        else:
+            tilemap = decode(payload[start:stop])
+        tilemap = tilemap.reshape((height, width))
         start = stop
         stop = start + explosions_size
-        explosions = np.frombuffer(payload[start:stop], dtype=np.uint8).reshape(
-            (height, width)
-        )
+        explosions = decode(payload[start:stop], big=True).reshape((height, width))
         start = stop
         stop = start + players_size
-        players = pickle.loads(payload[start:stop])
+        players = []
+        while start < stop:
+            if start + 2 > stop:
+                raise ValueError("Truncated player record length")
+            record_size = int.from_bytes(payload[start:start + 2], "big")
+            start += 2
+            if start + record_size > stop:
+                raise ValueError("Truncated player record")
+            players.append(Player.from_bytes(payload[start:start + record_size]))
+            start += record_size
         start = stop
         stop = start + monsters_size
-        if monsters_size == 5:
-            monsters = []
-        else:
-            monsters = pickle.loads(payload[start:stop])
+        if monsters_size % DynamicEntity.byte_size:
+            raise ValueError("Invalid monster payload size")
+        monsters = [
+            DynamicEntity.from_bytes(payload[offset:offset + DynamicEntity.byte_size])
+            for offset in range(start, stop, DynamicEntity.byte_size)
+        ]
         start = stop
         stop = start + pickups_size
-        if pickups_size == 5:
-            pickups = []
-        else:
-            pickups = pickle.loads(payload[start:stop])
+        if pickups_size % Pickup.byte_size:
+            raise ValueError("Invalid pickup payload size")
+        pickups = [
+            Pickup.from_bytes(payload[offset:offset + Pickup.byte_size])
+            for offset in range(start, stop, Pickup.byte_size)
+        ]
         start = stop
         stop = start + bombs_size
-        if bombs_size == 5:
-            bombs = []
-        else:
-            bombs = pickle.loads(payload[start:stop])
+        if bombs_size % Bomb.byte_size:
+            raise ValueError("Invalid bomb payload size")
+        bombs = [
+            Bomb.from_bytes(payload[offset:offset + Bomb.byte_size])
+            for offset in range(start, stop, Bomb.byte_size)
+        ]
         start = stop
         stop = start + sounds_size
         sounds = tuple(payload[start:stop])
@@ -476,13 +484,13 @@ class ShopState(Message):
     TYPE: ClassVar[int] = 11
     players: List[SessionPlayer]
     state: List[Tuple[str, bool]]
-    dynamic_pricing: bool
+    market_type: MarketType
     items: List[Tuple[Union[BombType, PowerupType], int]]
     cursor_positions: List[Tuple[UUID, ItemType | str]]
     running: bool
 
     def to_bytes(self) -> bytes:
-        b_dynamic_pricing = int(self.dynamic_pricing).to_bytes(1, "big")
+        b_market_type = int(self.market_type).to_bytes(1, "big")
         b_running = int(self.running).to_bytes(1, "big")
         b_players = pickle.dumps(self.players)
         b_state = pickle.dumps(self.state)
@@ -496,7 +504,7 @@ class ShopState(Message):
         b_cursor_positions_size = len(b_cursor_positions).to_bytes(2, "big")
 
         return (
-            b_dynamic_pricing
+            b_market_type
             + b_running
             + b_players_size
             + b_state_size
@@ -510,7 +518,7 @@ class ShopState(Message):
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> ShopState:
-        dynamic_pricing = bool(int(payload[0]))
+        market_type = MarketType(payload[0])
         running = bool(int(payload[1]))
         players_size = int.from_bytes(payload[2:4], "big")
         state_size = int.from_bytes(payload[4:6], "big")
@@ -530,33 +538,36 @@ class ShopState(Message):
         cursor_positions = pickle.loads(payload[start:stop])
 
         return cls(
-            dynamic_pricing=dynamic_pricing,
+            market_type=market_type,
             players=players,
             state=state,
             items=items,
             cursor_positions=cursor_positions,
-            running=running
+            running=running,
         )
 
     @staticmethod
     def from_shop(shop: Shop) -> ShopState:
         return ShopState(
-            dynamic_pricing=shop.dynamic_pricing,
+            market_type=shop.market_type,
             players=shop.players,
             state=shop.state,
             items=shop.items,
             cursor_positions=shop.cursor_positions,
-            running=shop.all_done
+            running=shop.all_done,
         )
 
     @staticmethod
     def to_shop(state: ShopState) -> Shop:
         shop = Shop(
-            dynamic_pricing=state.dynamic_pricing,
+            market_type=state.market_type,
             players=state.players,
         )
         shop.update_state(
-            state=state.state, items=state.items, cursor_positions=state.cursor_positions
+            state=state.state,
+            items=state.items,
+            cursor_positions=state.cursor_positions,
+            players=state.players
         )
         return shop
 
@@ -574,10 +585,7 @@ class Scoreboard(Message):
         # auxiliary data
         b_players_size = len(b_players).to_bytes(2, "big")
 
-        return (
-            b_players_size
-            + b_players
-        )
+        return b_players_size + b_players
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> ShopState:
@@ -608,7 +616,7 @@ class SessionInfo(Message):
         b_width = self.width.to_bytes(1, "big")
         b_height = self.height.to_bytes(1, "big")
         b_tilemap = self.tilemap.tobytes()
-        b_pickups = pickle.dumps(self.pickups)
+        b_pickups = b"".join(pickup.to_bytes() for pickup in self.pickups)
         b_tilemap_size = self.tilemap.size.to_bytes(4, "big")
         b_pickups_size = len(b_pickups).to_bytes(2, "big")
 
@@ -623,7 +631,7 @@ class SessionInfo(Message):
         )
 
     @classmethod
-    def from_bytes(cls, payload: bytes) -> GameState:
+    def from_bytes(cls, payload: bytes) -> SessionInfo:
         rounds = int(payload[0])
         width = int(payload[1])
         height = int(payload[2])
@@ -636,10 +644,12 @@ class SessionInfo(Message):
         )
         start = stop
         stop = start + pickups_size
-        if pickups_size == 5:
-            pickups = []
-        else:
-            pickups = pickle.loads(payload[start:stop])
+        if pickups_size % Pickup.byte_size:
+            raise ValueError("Invalid pickup payload size")
+        pickups = [
+            Pickup.from_bytes(payload[offset:offset + Pickup.byte_size])
+            for offset in range(start, stop, Pickup.byte_size)
+        ]
 
         return cls(
             rounds_left=rounds,
@@ -661,17 +671,13 @@ class Countdown(Message):
         # main data
         b_count = self.count.to_bytes(1, "big")
 
-        return (
-            b_count
-        )
+        return b_count
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> Countdown:
         count = int(payload[0])
 
-        return cls(
-            count=count
-        )
+        return cls(count=count)
 
 
 @register_message
@@ -680,15 +686,62 @@ class ClientConnectionStateMessage(Message):
 
     TYPE: ClassVar[int] = 15
     state: ClientConnectionState
+    msg: str = ""
 
     def to_bytes(self) -> bytes:
         # main data
         b_state = int(self.state).to_bytes(1, "big")
+        b_msg = self.msg.encode("utf-8")
 
-        return b_state
+        return b_state + b_msg
 
     @classmethod
     def from_bytes(cls, payload: bytes) -> ClientConnectionStateMessage:
         state = ClientConnectionState(int(payload[0]))
+        msg = payload[1:].decode("utf-8")
+        return cls(state=state, msg=msg)
 
-        return cls(state=state)
+
+@register_message
+@dataclass(frozen=True)
+class LobbyPlayers(Message):
+
+    TYPE: ClassVar[int] = 16
+    players: List[SessionPlayer]
+
+    def to_bytes(self) -> bytes:
+        b_players = pickle.dumps(self.players)
+        b_players_size = len(b_players).to_bytes(2, "big")
+
+        return b_players_size + b_players
+
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> GameState:
+        players_size = int.from_bytes(payload[0:2], "big")
+        start = 2
+        stop = start + players_size
+        players = pickle.loads(payload[start:stop])
+
+        return cls(
+            players=players,
+        )
+
+
+class JoinMode(IntEnum):
+    LOBBY = 0
+    SHOP = 1
+    SPECTATE = 2
+
+
+@register_message
+@dataclass(frozen=True)
+class JoinReply(Message):
+    TYPE: ClassVar[int] = 17
+    mode: JoinMode
+
+    def to_bytes(self) -> bytes:
+        return bytes((int(self.mode),))
+
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> JoinReply:
+        return cls(JoinMode(payload[0]))

@@ -1,8 +1,17 @@
 starting_money: 2000
-floating_market: false
+floating_market: 1  # 1 = static, 2 = dynamic constant, 3 = dynamic supply, 4 = dynamic popularity
+market_increment: 1
+initial_supply: 20
+restock: 10
+supply_sensitivity: 0.5
+supply_randomness: true
+softmax_sensitivity: 0.1
+price_sensitivity: 0.25
 damage_multiplier: 1.0
 speed_multiplier: 1.0
 spawn_type: 0
 round_time: 120
+money_inject: 500
+base_dig_power: 1
 maps:
 - ANZULABY.MNE

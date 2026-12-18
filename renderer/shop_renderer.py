@@ -13,7 +13,7 @@ from PIL import Image
 
 from common.bomb_dictionary import BombType
 from common.item_dictionary import ItemType, get_item_icon
-from game_engine.render_state import ShopRenderState, RenderState
+from game_engine.render_state import ShopRenderState
 from game_engine.entities.player import Player
 from renderer.bitmap_text import BitmapText
 from renderer.panel_builder import PanelBuilder
@@ -24,6 +24,30 @@ from network_stack.messages.messages import ClientConnectionState
 
 SPRITES_PATH = os.path.join(os.path.dirname(__file__), "..", "assets", "sprites")
 GRAPHICS_PATH = os.path.join(os.path.dirname(__file__), "..", "assets", "graphics")
+
+# Red blink over the cards of players who are not ready, once half are ready
+READY_ALERT_COLOR = (255, 0, 0)
+READY_ALERT_START = 0.33  # share of ready players that starts the blinking
+READY_ALERT_MIN_OPACITY = 0.1  # at READY_ALERT_START ...
+READY_ALERT_MAX_OPACITY = 0.8  # ... rising to this when all are ready
+READY_ALERT_PERIOD = 1.0  # seconds; on for the first half of each period
+# The client's own reminder over the left side of the shop (design pixels,
+# left edge to the center column), at this share of the card opacity
+OWN_ALERT_WIDTH = 288
+OWN_ALERT_SCALE = 0.5
+
+
+def ready_alert_opacity(ready: int, total: int) -> float:
+    """Opacity of the not-ready blink for `ready` of `total` players ready."""
+    if total == 0 or ready / total < READY_ALERT_START:
+        return 0.0
+    progress = (ready / total - READY_ALERT_START) / (1.0 - READY_ALERT_START)
+    return READY_ALERT_MIN_OPACITY + (READY_ALERT_MAX_OPACITY - READY_ALERT_MIN_OPACITY) * progress
+
+
+def ready_alert_on(elapsed: float) -> bool:
+    """Whether the blink is in its visible half at `elapsed` seconds."""
+    return elapsed % READY_ALERT_PERIOD < READY_ALERT_PERIOD / 2
 
 
 class ShopView(arcade.View):
@@ -141,6 +165,12 @@ class ShopView(arcade.View):
         self.other_player_info_sprites = arcade.SpriteList(self.window.atlas)
         self._cached_other_players = None
 
+        # Not-ready blink: card rects (left, bottom, width, height) and alpha
+        self._alert_rects: List[Tuple[float, float, float, float]] = []
+        self._alert_alpha = 0
+        self._own_alert_alpha = 0  # 0 while the client player is ready
+        self._alert_time = 0.0
+
         # Panel builder for grey beveled panels
         self.panel_builder = PanelBuilder()
 
@@ -192,6 +222,11 @@ class ShopView(arcade.View):
             self.window.view_complete(ClientStateAction.RESTART)
 
         full_state = self.get_state()
+
+        if full_state.items != self.shop_items:
+            self.shop_items = full_state.items
+            self._build_item_cards()
+
         state = full_state.renderState
         self.cursor_positions = full_state.cursor_positions
 
@@ -291,6 +326,8 @@ class ShopView(arcade.View):
             self._cached_other_players = other_key
             self._build_other_player_cards(state.players)
 
+        self._update_ready_alert(full_state.ready, state.players, delta_time)
+
         if full_state.completed:
             self.window.view_complete()
 
@@ -312,6 +349,19 @@ class ShopView(arcade.View):
         self.other_player_sprites.draw(pixelated=True)
         self.other_player_name_sprites.draw(pixelated=True)
         self.other_player_info_sprites.draw(pixelated=True)
+        if self._alert_alpha and ready_alert_on(self._alert_time):
+            for left, bottom, width, height in self._alert_rects:
+                arcade.draw_lbwh_rectangle_filled(
+                    left, bottom, width, height, (*READY_ALERT_COLOR, self._alert_alpha)
+                )
+            if self._own_alert_alpha:
+                arcade.draw_lbwh_rectangle_filled(
+                    0,
+                    self.window.height - 480 * self.zoom,
+                    OWN_ALERT_WIDTH * self.zoom,
+                    480 * self.zoom,
+                    (*READY_ALERT_COLOR, self._own_alert_alpha),
+                )
 
     def _build_map_preview(self) -> None:
         """Build the map preview sprite from next_map_tiles and treasure positions."""
@@ -655,6 +705,36 @@ class ShopView(arcade.View):
                 bar.center_y = self.window.height - fill_center_y * self.zoom
                 bar.color = player.color
                 self.overview_bar_sprites.append(bar)
+
+    def _update_ready_alert(
+        self, ready: List[Tuple[str, bool]], players: List[Player], delta_time: float
+    ) -> None:
+        """Blink red over the cards of players who are not ready yet, and
+        over the left side of the shop if the client player is not ready."""
+        ready_by_name = dict(ready)
+        opacity = ready_alert_opacity(sum(ready_by_name.values()), len(ready_by_name))
+        if opacity == 0.0:
+            self._alert_alpha = 0
+            self._own_alert_alpha = 0
+            self._alert_time = 0.0  # each alert starts in its visible half
+            return
+        self._alert_alpha = round(255 * opacity)
+        self._alert_time += delta_time
+        own_ready = ready_by_name.get(self.client_player_name, True)
+        self._own_alert_alpha = 0 if own_ready else round(255 * opacity * OWN_ALERT_SCALE)
+
+        card_x, card_w, card_h = 640, 110, 30  # as in _build_other_player_cards
+        others = [p for p in players if p.name != self.client_player_name]
+        self._alert_rects = [
+            (
+                card_x * self.zoom,
+                self.window.height - (i + 2) * card_h * self.zoom,
+                card_w * self.zoom,
+                card_h * self.zoom,
+            )
+            for i, p in enumerate(others)
+            if not ready_by_name.get(p.name, False)
+        ]
 
     def _build_other_player_cards(self, players: List[Player]) -> None:
         """Build card sprites for non-client players on the right side."""

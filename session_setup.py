@@ -5,6 +5,8 @@ multipliers, map selection, and random map generation settings.
 Saves to cfg/session.yaml.
 """
 
+from __future__ import annotations
+
 import os
 import copy
 import glob
@@ -13,7 +15,7 @@ import arcade
 import numpy as np
 from PIL import Image
 from enum import Enum
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import List
 
 from renderer.bitmap_text import BitmapText
@@ -21,6 +23,10 @@ from renderer.tile_renderer import TileRenderer
 from game_engine.map_loader import load_map
 from game_engine.random_map_generator import RandomMapGenerator
 from game_engine.render_state import RenderState
+from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType
+from game_engine.shop_pricing import (
+    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+)
 from game_engine.spawn_points import SpawnType
 
 # ============================================================================
@@ -68,6 +74,7 @@ class MenuField:
     step: float = 1
     min_value: float = 0
     max_value: float = 9999
+    market_key: str | None = None
     indent: bool = False
     map_entry_index: int = -1
 
@@ -94,14 +101,19 @@ class SessionSetup(arcade.Window):
 
         # Initialize defaults
         self.starting_money = 500
-        self.floating_market = False
+        self.floating_market = MarketType.STATIC
+        self.market_values = {"market_increment": 1, **asdict(MarketParameters())}
         self.damage_multiplier = 1.0
         self.speed_multiplier = 1.0
         self.map_list = [{"file": self.map_files[0], "index": 0}]
         self.editing_map_entry = False
         self.edit_original_map_index = 0
         self.spawn_type = SpawnType.EDGES
+        self.scoring_type = ScoringType.SURVIVAL
+        self.count_monster_kills = True
+        self.combo_weights = dict.fromkeys(COMBO_WEIGHT_LABELS, 1.0)
         self.round_time = 60
+        self.money_inject = 500
 
         # Load saved config if it exists
         self._load_config()
@@ -236,14 +248,14 @@ class SessionSetup(arcade.Window):
 
     def _rebuild_fields(self):
         """Assemble self.fields from fixed fields + map entries + conditional sub-fields + Save."""
-        # Floating market options
-        fm_index = 1 if self.floating_market else 0
+        markets = list(MarketType)
         spawn_type_list = [
             SpawnType.EDGES,
             SpawnType.TRUE_RANDOM,
             SpawnType.UNIFORM_DIST_RANDOM,
         ]
         spawn_index = spawn_type_list.index(self.spawn_type)
+        scoring_types = list(ScoringType)
         self.fixed_fields = [
             MenuField(
                 name="Starting Money",
@@ -254,12 +266,12 @@ class SessionSetup(arcade.Window):
                 max_value=10000,
             ),
             MenuField(
-                name="Floating Market",
+                name="Market type",
                 field_type=FieldType.OPTION,
                 value=self.floating_market,
-                options=[False, True],
-                option_names=["No", "Yes"],
-                selected_option_index=fm_index,
+                options=markets,
+                option_names=[market.to_string() for market in markets],
+                selected_option_index=markets.index(self.floating_market),
             ),
             MenuField(
                 name="Damage Multiplier",
@@ -286,6 +298,22 @@ class SessionSetup(arcade.Window):
                 selected_option_index=spawn_index,
             ),
             MenuField(
+                name="Scoring type",
+                field_type=FieldType.OPTION,
+                value=self.scoring_type,
+                options=scoring_types,
+                option_names=[scoring_type.to_string() for scoring_type in scoring_types],
+                selected_option_index=scoring_types.index(self.scoring_type),
+            ),
+            MenuField(
+                name="Count monster kills",
+                field_type=FieldType.OPTION,
+                value=self.count_monster_kills,
+                options=[False, True],
+                option_names=["No", "Yes"],
+                selected_option_index=int(self.count_monster_kills),
+            ),
+            MenuField(
                 name="Round time",
                 field_type=FieldType.NUMERIC,
                 value=self.round_time,
@@ -293,7 +321,59 @@ class SessionSetup(arcade.Window):
                 min_value=-10,
                 max_value=600,
             ),
+            MenuField(
+                name="Money after each round",
+                field_type=FieldType.NUMERIC,
+                value=self.money_inject,
+                step=100,
+                min_value=0,
+                max_value=100000000,
+            ),
         ]
+
+        fields = MARKET_FIELDS.get(self.floating_market, {})
+        for index, (key, label) in enumerate(fields.items(), start=2):
+            value = self.market_values[key]
+            if isinstance(value, bool):
+                self.fixed_fields.insert(
+                    index,
+                    MenuField(
+                        name=label,
+                        field_type=FieldType.OPTION,
+                        market_key=key,
+                        value=value,
+                        options=[False, True],
+                        option_names=["No", "Yes"],
+                        selected_option_index=int(value),
+                    ),
+                )
+                continue
+            integer = isinstance(value, int)
+            self.fixed_fields.insert(
+                index,
+                MenuField(
+                    name=label,
+                    field_type=FieldType.NUMERIC,
+                    market_key=key,
+                    value=value,
+                    step=1 if integer else 0.01,
+                    min_value=(0 if key == "restock" else 1) if integer else 0.0,
+                    max_value=100_000_000 if integer else 100.0,
+                ),
+            )
+
+        if self.scoring_type == ScoringType.COMBO:
+            self.fixed_fields.extend(
+                MenuField(
+                    name=label,
+                    field_type=FieldType.NUMERIC,
+                    value=self.combo_weights[key],
+                    step=0.1,
+                    min_value=-1_000_000,
+                    max_value=1_000_000,
+                )
+                for key, label in COMBO_WEIGHT_LABELS.items()
+            )
 
         self.fields = list(self.fixed_fields)
 
@@ -358,6 +438,8 @@ class SessionSetup(arcade.Window):
             # Multiplier fields: display as percentage
             if menu_field.name in ("Damage Multiplier", "Speed Multiplier"):
                 text = f"{int(round(val * 100))}%"
+            elif menu_field.market_key and isinstance(val, float):
+                text = f"{val:.4f}".rstrip("0").rstrip(".")
             elif menu_field.name in ("Threshold", "Room Chance"):
                 text = f"{val:.2f}"
             else:
@@ -743,17 +825,31 @@ class SessionSetup(arcade.Window):
 
         if name == "Starting Money":
             self.starting_money = int(changed_field.value)
-        elif name == "Floating Market":
+        elif name == "Market type":
             self.floating_market = changed_field.value
+            self._rebuild_fields()
+        elif changed_field.market_key:
+            self.market_values[changed_field.market_key] = changed_field.value
         elif name == "Damage Multiplier":
             self.damage_multiplier = changed_field.value
         elif name == "Speed Multiplier":
             self.speed_multiplier = changed_field.value
         elif name == "Spawn type":
             self.spawn_type = changed_field.value
+        elif name == "Scoring type":
+            self.scoring_type = changed_field.value
+            self._rebuild_fields()
+        elif name == "Count monster kills":
+            self.count_monster_kills = changed_field.value
         elif name == "Round time":
             self.round_time = changed_field.value
+        elif name == "Money after each round":
+            self.money_inject = int(changed_field.value)
         else:
+            for key, label in COMBO_WEIGHT_LABELS.items():
+                if name == label:
+                    self.combo_weights[key] = float(changed_field.value)
+                    return
             # Random map sub-fields — route to the owning entry's random_params
             idx = changed_field.map_entry_index
             if idx >= 0 and idx < len(self.map_list):
@@ -808,7 +904,11 @@ class SessionSetup(arcade.Window):
             self.starting_money = config["starting_money"]
 
         if "floating_market" in config:
-            self.floating_market = bool(config["floating_market"])
+            self.floating_market = MarketType.from_config(config["floating_market"])
+        self.market_values = {
+            "market_increment": parse_market_increment(config.get("market_increment", 1)),
+            **asdict(MarketParameters.from_config(config)),
+        }
 
         if "damage_multiplier" in config:
             self.damage_multiplier = float(config["damage_multiplier"])
@@ -819,8 +919,17 @@ class SessionSetup(arcade.Window):
         if "spawn_type" in config:
             self.spawn_type = SpawnType(int(config["spawn_type"]))
 
+        self.scoring_type = ScoringType(config.get("scoring_type", ScoringType.SURVIVAL))
+        self.count_monster_kills = bool(config.get("count_monster_kills", True))
+        self.combo_weights = {
+            key: float(config.get(key, 1.0)) for key in COMBO_WEIGHT_LABELS
+        }
+
         if "round_time" in config:
             self.round_time = int(config["round_time"])
+
+        if "money_inject" in config:
+            self.money_inject = int(config["money_inject"])
 
         # Load maps list (new format) or single map (old format)
         if "maps" in config:
@@ -875,11 +984,16 @@ class SessionSetup(arcade.Window):
 
         config = {
             "starting_money": self.starting_money,
-            "floating_market": self.floating_market,
+            "floating_market": int(self.floating_market),
+            **self.market_values,
             "damage_multiplier": self.damage_multiplier,
             "speed_multiplier": self.speed_multiplier,
             "spawn_type": int(self.spawn_type),
+            "scoring_type": int(self.scoring_type),
+            "count_monster_kills": self.count_monster_kills,
+            **self.combo_weights,
             "round_time": int(self.round_time),
+            "money_inject": int(self.money_inject),
             "maps": maps_out,
         }
 

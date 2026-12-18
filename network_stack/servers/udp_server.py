@@ -9,6 +9,8 @@ from typing import Dict, Optional, Tuple
 import threading
 from twisted.internet import reactor
 from twisted.internet.protocol import DatagramProtocol
+from twisted.internet.error import ConnectionDone
+from twisted.python.failure import Failure
 
 from network_stack.messages.messages import (
     Message,
@@ -16,12 +18,15 @@ from network_stack.messages.messages import (
     decode_message,
     Discover,
     Announce,
+    ClientConnectionState,
+    ClientConnectionStateMessage,
 )
 from network_stack.shared.types import PeerState
 from network_stack.servers.transport_server import (
     TransportServer,
     TransportServerProtocol,
     OnReceive,
+    OnDisconnect,
 )
 from common.logger import get_logger
 
@@ -71,20 +76,14 @@ class _UDPWire(DatagramProtocol):
 
 
 class UDPServer(TransportServer):
-    """
-    UDP transport server.
-
-    Two ways to "broadcast":
-    - If exclude is None: send ONE datagram to broadcast/multicast address (true broadcast).
-    - If exclude is provided: cannot exclude with true broadcast, so we unicast to known peers
-      except the excluded peer.
-    """
+    """UDP transport server with discovery and unicast updates to connected peers."""
 
     def __init__(
         self,
         port: int,
         on_receive: OnReceive,
         *,
+        on_disconnect: Optional[OnDisconnect] = None,
         interface: str = "0.0.0.0",
         broadcast_addr: str = "255.255.255.255",
         multicast_group: Optional[str] = None,  # e.g. "239.255.0.1"
@@ -92,6 +91,7 @@ class UDPServer(TransportServer):
     ) -> None:
         super().__init__(port, on_receive)
         self.log = get_logger()
+        self._on_disconnect = on_disconnect
         self.interface = interface
         self.broadcast_addr = broadcast_addr
         self.multicast_group = multicast_group
@@ -178,32 +178,34 @@ class UDPServer(TransportServer):
     def broadcast(
         self, msg: Message, exclude: Optional[TransportServerProtocol] = None
     ) -> None:
-        """UDP Broadcasting"""
-        payload = encode_message(msg)
+        def _send() -> None:
+            payload = encode_message(msg)
+            for peer in self._state_by_peer:
+                if peer is not exclude:
+                    self._wire.transport.write(payload, peer.addr)
 
-        # If we can do true broadcast (no exclude), send ONE datagram to broadcast address.
-        if exclude is None:
-            # UDP broadcast
-            self._wire.transport.write(payload, (self.broadcast_addr, self.port))
-
-            # Optional multicast send too (if configured)
-            if self.multicast_group is not None:
-                self._wire.transport.write(payload, (self.multicast_group, self.port))
-            return
-
-        # If exclude is requested, true broadcast can't exclude.
-        # Fall back to per-peer unicast to known peers.
-        for peer in list(self._state_by_peer.keys()):
-            if peer is exclude:
-                continue
-            self._wire.transport.write(payload, peer.addr)
+        if reactor.running:
+            reactor.callFromThread(_send)
 
     def send_to(self, proto: TransportServerProtocol, msg: Message) -> None:
         """Works for UDPPeer and any other TransportServerProtocol"""
         proto.send_message(msg)
 
     def disconnect(self, proto: TransportServerProtocol) -> None:
-        """UDP has no connection to close. We can forget the peer state"""
-        if isinstance(proto, UDPPeer):
-            self._state_by_peer.pop(proto, None)
-            self._peers_by_addr.pop(proto.addr, None)
+        if not isinstance(proto, UDPPeer):
+            return
+
+        def _disconnect() -> None:
+            if self._peers_by_addr.get(proto.addr) is not proto:
+                return
+            state = self._state_by_peer.pop(proto)
+            self._peers_by_addr.pop(proto.addr)
+            if self._listening_port is not None:
+                proto.send_message(
+                    ClientConnectionStateMessage(ClientConnectionState.DISCONNECTED)
+                )
+            if self._on_disconnect is not None:
+                self._on_disconnect(state, proto, Failure(ConnectionDone()))
+
+        if reactor.running:
+            reactor.callFromThread(_disconnect)

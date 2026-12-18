@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import List, Optional, Union, Tuple
 from common.bomb_dictionary import BombType
 from common.item_dictionary import PowerupType, READY_ITEM, ItemType
@@ -13,43 +15,23 @@ from game_engine.entities.tool import TOOL_DIG_POWER, ToolType, KEVLAR_HEALTH_BO
 from uuid import UUID
 from game_engine.agent_state import Action
 from common.logger import get_logger
+from game_engine.shop_pricing import MarketParameters, ShopPricing, MarketType
 
 
 class Shop:
-    def __init__(self, players: List[SessionPlayer], dynamic_pricing: bool) -> None:
+    def __init__(
+        self,
+        players: List[SessionPlayer],
+        market_type: MarketType,
+        market_increment: int = 1,
+        market_parameters: MarketParameters = MarketParameters(),
+    ) -> None:
         self.players = players
         self.log = get_logger()
-        self.dynamic_pricing = dynamic_pricing
-        self.items = [
-            (BombType.SMALL_BOMB, 10),
-            (BombType.BIG_BOMB, 25),
-            (BombType.DYNAMITE, 30),
-            (BombType.C4, 50),
-            (BombType.LANDMINE, 20),
-            (BombType.SMALL_REMOTE, 40),
-            (BombType.BIG_REMOTE, 60),
-            (BombType.URETHANE, 35),
-            (BombType.SMALL_CROSS_BOMB, 45),
-            (BombType.BIG_CROSS_BOMB, 80),
-            (BombType.NUKE, 200),
-            (BombType.GRASSHOPPER, 55),
-            (BombType.FLAME_BARREL, 40),
-            (BombType.CRACKER_BARREL, 45),
-            (BombType.DIGGER_BOMB, 30),
-            (BombType.BIOSLIME, 25),
-            (BombType.METAL_PLATE, 15),
-            (BombType.FLAMETHROWER, 70),
-            (BombType.FIRE_EXTINGUISHER, 50),
-            (BombType.CLONE, 80),
-            (BombType.TELEPORT, 60),
-            (BombType.GRENADE, 35),
-            (PowerupType.KEVLAR_VEST, 100),
-            (PowerupType.SUPER_DRILL, 150),
-            (PowerupType.SMALL_PICK, 20),
-            (PowerupType.BIG_PICK, 40),
-            (PowerupType.DRILL, 60),
-            (READY_ITEM, 0),
-        ]
+        self.market_type = market_type
+
+        self.pricing = ShopPricing(market_type, market_increment, market_parameters)
+        self.items = self.pricing.get_items()
 
         self.COLS = 4
 
@@ -58,13 +40,13 @@ class Shop:
 
         self.cursor_positions: List[Tuple[UUID, ItemType | str]] = []
         self.cursor_visual_positions: List[Tuple[UUID, int]] = []
-        self.state = []
+        self.state: List[Tuple[str, bool]] = []
         self.reset_shop()
 
     @property
     def all_done(self) -> bool:
         all_done = True
-        for player, state in self.state:
+        for _, state in self.state:
             if not state:
                 all_done = False
                 break
@@ -72,29 +54,44 @@ class Shop:
         return all_done
 
     def remove_player(self, name: str) -> None:
-        for p in self.players:
-            if p.name == name:
-                self.players.remove(p)
+        player = self.get_player(name)
+        if player is None:
+            return
+        self.players.remove(player)
+        self.state = [(name_, ready) for name_, ready in self.state if name_ != name]
+        self.cursor_positions = [
+            (pid, pos) for pid, pos in self.cursor_positions if pid != player.id
+        ]
+        self.cursor_visual_positions = [
+            (pid, pos) for pid, pos in self.cursor_visual_positions if pid != player.id
+        ]
 
-        for (player, state) in self.state:
-            if player == name:
-                self.state.remove((player, state))
-
-    def update_state(self, items, state, cursor_positions):
+    def update_state(self, items, state, cursor_positions, players=None):
         self.items = items
         self.state = state
         self.cursor_positions = cursor_positions
+        if players is not None:
+            self.players = players
+
+    def on_shop_start(self) -> None:
+        self.pricing.on_shop_start()
+        self.items = self.pricing.get_items()
 
     def reset_shop(self):
         self.state = []
-        for p in self.players:
-            self.state.append((p.name, False))
-
         self.cursor_positions: List[Tuple[UUID, ItemType | str]] = []
         self.cursor_visual_positions: List[Tuple[UUID, int]] = []
-        for p in self.players:
-            self.cursor_positions.append((p.id, self.items[0][0]))
-            self.cursor_visual_positions.append((p.id, 0))
+        for player in self.players:
+            self._init_player(player)
+
+    def add_player(self, player: SessionPlayer) -> None:
+        self.players.append(player)
+        self._init_player(player)
+
+    def _init_player(self, player: SessionPlayer) -> None:
+        self.state.append((player.name, False))
+        self.cursor_positions.append((player.id, self.items[0][0]))
+        self.cursor_visual_positions.append((player.id, 0))
 
     def get_state(self) -> ShopRenderState:
         width, height = 64, 45
@@ -113,6 +110,8 @@ class Shop:
             renderState=renderState,
             completed=self.all_done,
             cursor_positions=self.cursor_positions,
+            items=self.items,
+            ready=list(self.state),
         )
 
     def get_player(self, player_name: str) -> Optional[SessionPlayer]:
@@ -205,8 +204,14 @@ class Shop:
             return
         return self.purchase(idx, player.name)
 
+    def sell_current(self, id: UUID) -> None:
+        uid, idx = self.get_player_cursor_index(id)
+        player = self.get_player_by_id(id)
+        if player is None:
+            return
+        return self.sell(idx, player.name)
+
     def purchase(self, item_index: int, player_name: str) -> None:
-        """Stub: deduct money and add item to inventory."""
         item, price = self.items[item_index]
         client_player = self.get_player(player_name)
         if client_player is None:
@@ -229,7 +234,11 @@ class Shop:
 
         if client_player.money < price:
             return
+
+        # purchase successful
         client_player.money -= price
+        self.pricing.purchase(item)
+        self.items = self.pricing.get_items()
 
         # Powerups apply immediately, not added to bomb inventory
         if isinstance(item, PowerupType):
@@ -242,6 +251,51 @@ class Shop:
                 client_player.inventory[i] = (bt, count + 1)
                 return
         client_player.inventory.append((item, 1))
+
+    def sell(self, item_index: int, player_name: str) -> None:
+        item, price = self.items[item_index]
+        client_player = self.get_player(player_name)
+        if client_player is None:
+            return
+
+        # Ready button is special
+        if item == READY_ITEM:
+            for i, (name, state) in enumerate(self.state):
+                if name == player_name:
+                    self.state[i] = (name, False)
+        elif isinstance(item, BombType):
+            in_inventory = False
+            for i, (bt, count) in enumerate(client_player.inventory):
+                if bt == item:
+                    if count > 0:
+                        in_inventory = True
+            if not in_inventory:
+                return
+
+            # Add bomb to inventory or increment existing count
+            for i, (bt, count) in enumerate(client_player.inventory):
+                if bt == item:
+                    client_player.inventory[i] = (bt, count - 1)
+
+            # sell succesful
+            self.pricing.sell(item)
+            self.items = self.pricing.get_items()
+            # price is updated before the sell to avoid infite money making
+            item, price = self.items[item_index]
+            client_player.money += price
+
+        # Powerups apply immediately, not added to bomb inventory
+        elif isinstance(item, PowerupType):
+            tool_type = ToolType.from_powerup(item)
+            if client_player.tools.get(tool_type, 0) == 0:
+                return
+            self.remove_powerup(client_player, item)
+            # sell succesful
+            self.pricing.sell(item)
+            self.items = self.pricing.get_items()
+            # price is updated before the sell to avoid infite money making
+            item, price = self.items[item_index]
+            client_player.money += price
 
     def apply_powerup(self, player: SessionPlayer, item: PowerupType) -> None:
         """Apply a powerup to a player."""
@@ -256,6 +310,17 @@ class Shop:
         dp = TOOL_DIG_POWER.get(tool_type)
         if dp is not None:
             player.dig_power += dp
+
+    def remove_powerup(self, player: SessionPlayer, item: PowerupType) -> None:
+        tool_type = ToolType.from_powerup(item)
+        player.tools[tool_type] = player.tools.get(tool_type, 0) - 1
+
+        if item == PowerupType.KEVLAR_VEST:
+            player.max_health -= KEVLAR_HEALTH_BOOST
+            return
+        dp = TOOL_DIG_POWER.get(tool_type)
+        if dp is not None:
+            player.dig_power -= dp
 
     # ███╗   ███╗ ██████╗  ██████╗██╗  ██╗███████╗
     # ████╗ ████║██╔═══██╗██╔════╝██║ ██╔╝██╔════╝

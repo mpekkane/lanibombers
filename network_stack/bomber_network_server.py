@@ -15,6 +15,7 @@ After this, the responsibility of receiving and sending logic is to the owning c
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Callable, Dict, Type, TypeVar, cast, List
+from twisted.python.failure import Failure
 from network_stack.messages.messages import Message
 from network_stack.shared.factory import get_server
 from network_stack.servers.transport_server import (
@@ -122,9 +123,23 @@ class BomberNetworkServer:
     def disconnect(self, proto: TransportServerProtocol) -> None:
         self._server.disconnect(proto)
 
+    def disconnect_player(self, name: str) -> bool:
+        for client in self._clients:
+            if client.name == name:
+                client.disconnect()
+                return True
+        return False
+
     def disconnect_all(self) -> None:
         for client in self._clients:
             self.disconnect(client._proto)
+
+    def _peer_ip(self, proto: TransportServerProtocol) -> str:
+        """Best-effort remote IP from the transport (name isn't known yet)."""
+        try:
+            return proto.transport.getPeer().host  # type: ignore[attr-defined]
+        except Exception:
+            return "?"
 
     def _on_receive(
         self, msg: Message, state: PeerState, proto: TransportServerProtocol
@@ -135,9 +150,12 @@ class BomberNetworkServer:
         ctx = ClientContext(server=self, state=state, _proto=proto)
         if ctx not in self._clients:
             self._clients.append(ctx)
+            self.log.info(f"Client connected from {self._peer_ip(proto)}")
         handler = self._handlers.get(type(msg))
         if handler is None:
-            # unknown message type: ignore or log
+            # Unknown/unhandled type. Log only the type name: msg is remote input
+            # and some messages (GameState, RawBytes) have huge reprs.
+            self.log.warning(f"Unknown message type received: {type(msg).__name__}")
             return
         handler(msg, ctx)
 
@@ -147,6 +165,7 @@ class BomberNetworkServer:
         proto: TransportServerProtocol,
         reason: Failure,
     ) -> None:
+        was_client = any(client._proto is proto for client in self._clients)
 
         self._clients = [
             client for client in self._clients if client._proto is not proto
@@ -154,4 +173,9 @@ class BomberNetworkServer:
 
         ctx = ClientContext(server=self, state=state, _proto=proto)
         self._diconnect_handler(ctx)
-        self.log.info(f"Client disconnected: {reason.getErrorMessage()}")
+
+        if was_client:
+            self.log.info(f"Client {state.name} disconnected: {reason.getErrorMessage()}")
+        else:
+            # Bare TCP connect with no handshake = LAN discovery scan probe.
+            self.log.info("Server scan request received")

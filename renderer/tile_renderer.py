@@ -54,6 +54,20 @@ VERTICAL_TRANSITION_TEXTURES = {
 BURNT_EMPTY_OFFSET = 256
 
 
+# Round-start marker opacity by ring distance from the player; the marker
+# spans (2 * len - 1) tiles per side.
+PLAYER_MARKER_OPACITY = (1.0, 0.8, 0.6, 0.3, 0.1)  # own player: 9x9
+ENEMY_MARKER_OPACITY = (1.0, 0.5)  # other players: 3x3
+# Black overlay opacity for the rings just outside the own marker: the map
+# shows through, darkening towards the black around it.
+PLAYER_FADE_OPACITY = (0.33, 0.67)
+
+
+def marker_alphas(opacity) -> list:
+    """Alpha values (0-255) for a marker opacity profile."""
+    return [round(255 * o) for o in opacity]
+
+
 class TileRenderer:
     """Handles background tile and transition rendering."""
 
@@ -339,7 +353,7 @@ class TileRenderer:
         # round-start countdown it shows solid-colour blocks (black + player
         # colours) so the map is hidden; in the final second it transparents
         # out radially from each player so the real map "reveals" outward.
-        self._color_tile_cache: Dict[Tuple[int, int, int], arcade.Texture] = {}
+        self._color_tile_cache: Dict[Tuple[int, int, int, int], arcade.Texture] = {}
         self._black_tile_texture = self._make_color_tile_texture((0, 0, 0))
 
         self.overlay_sprite_list = arcade.SpriteList()
@@ -368,17 +382,25 @@ class TileRenderer:
             transparent_texture for _ in self.overlay_sprites
         ]
 
-    def _make_color_tile_texture(self, rgb: Tuple[int, int, int]) -> arcade.Texture:
-        img = Image.new("RGBA", (SPRITE_SIZE, SPRITE_SIZE), (rgb[0], rgb[1], rgb[2], 255))
-        return arcade.Texture(img, name=f"countdown_color_{rgb[0]}_{rgb[1]}_{rgb[2]}")
+    def _make_color_tile_texture(
+        self, rgb: Tuple[int, int, int], alpha: int = 255
+    ) -> arcade.Texture:
+        img = Image.new("RGBA", (SPRITE_SIZE, SPRITE_SIZE), (rgb[0], rgb[1], rgb[2], alpha))
+        return arcade.Texture(
+            img, name=f"countdown_color_{rgb[0]}_{rgb[1]}_{rgb[2]}_{alpha}"
+        )
 
-    def _get_color_tile_texture(self, rgb) -> arcade.Texture:
-        key = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+    def _get_color_tile_texture(self, rgb, alpha: int = 255) -> arcade.Texture:
+        key = (int(rgb[0]), int(rgb[1]), int(rgb[2]), alpha)
         tex = self._color_tile_cache.get(key)
         if tex is None:
-            tex = self._make_color_tile_texture(key)
+            tex = self._make_color_tile_texture(key[:3], alpha)
             self._color_tile_cache[key] = tex
         return tex
+
+    def _marker_textures(self, rgb, opacity) -> list:
+        """Player marker textures by ring distance from the center."""
+        return [self._get_color_tile_texture(rgb, a) for a in marker_alphas(opacity)]
 
     def update_countdown_overlay(
         self,
@@ -390,9 +412,13 @@ class TileRenderer:
         """Set overlay textures for the round-start countdown reveal.
 
         Phases (countdown values are integers ticking 5 → 1):
-          5, 4 : black everywhere except a 5x5 block around the client player
+          5, 4 : black everywhere except a 9x9 block around the client player
                  (filled with the client player's colour).
           3, 2 : same plus a 3x3 block of each enemy player's colour around them.
+          The marker blocks are opaque at the player and fade with each ring
+          outwards (PLAYER_MARKER_OPACITY, ENEMY_MARKER_OPACITY), letting the
+          map show through. Around the client's block, PLAYER_FADE_OPACITY
+          rings of translucent black fade the map into the black.
           1    : radial reveal. A growing radius around every player exposes
                  the real tile beneath; `time_in_value` (0 → 1 seconds) scales
                  the radius so the whole map is revealed exactly at countdown
@@ -435,18 +461,18 @@ class TileRenderer:
         ]
 
         # Phase-2 colour-block layout (applies in phases 2 and 3 too):
-        # client's 5x5 wins over enemy 3x3 on overlap.
+        # client's 9x9 wins over enemy 3x3 on overlap.
         client_rgb = (
             int(client_player.color[0]),
             int(client_player.color[1]),
             int(client_player.color[2]),
         )
-        client_mask = cp_dist <= 2
+        client_mask = cp_dist < len(PLAYER_MARKER_OPACITY)
         enemy_marks_active = countdown <= 3
         enemy_masks = []
         if enemy_marks_active:
             for ed in enemy_dists:
-                enemy_masks.append((ed <= 1) & ~client_mask)
+                enemy_masks.append((ed < len(ENEMY_MARKER_OPACITY)) & ~client_mask)
 
         # Phase 3: radial reveal threshold.
         revealed_mask = np.zeros((H, W), dtype=bool)
@@ -460,9 +486,11 @@ class TileRenderer:
             threshold = max_dist * progress
             revealed_mask = nearest <= threshold
 
-        client_tex = self._get_color_tile_texture(client_rgb)
+        client_texs = self._marker_textures(client_rgb, PLAYER_MARKER_OPACITY)
+        fade_texs = self._marker_textures((0, 0, 0), PLAYER_FADE_OPACITY)
+        marker_radius = len(PLAYER_MARKER_OPACITY)
         enemy_texs = [
-            self._get_color_tile_texture(e.color) for e in enemies
+            self._marker_textures(e.color, ENEMY_MARKER_OPACITY) for e in enemies
         ] if enemy_marks_active else []
 
         for y in range(H):
@@ -471,13 +499,18 @@ class TileRenderer:
                 if revealed_mask[y, x]:
                     tex = self.transparent_texture
                 elif client_mask[y, x]:
-                    tex = client_tex
+                    tex = client_texs[cp_dist[y, x]]
                 else:
-                    tex = self._black_tile_texture
+                    fade_ring = cp_dist[y, x] - marker_radius
+                    tex = (
+                        fade_texs[fade_ring]
+                        if fade_ring < len(fade_texs)
+                        else self._black_tile_texture
+                    )
                     if enemy_marks_active:
-                        for em, et in zip(enemy_masks, enemy_texs):
+                        for em, ed, et in zip(enemy_masks, enemy_dists, enemy_texs):
                             if em[y, x]:
-                                tex = et
+                                tex = et[ed[y, x]]
                                 break
                 if self._overlay_current_textures[idx] is not tex:
                     self.overlay_sprites[idx].texture = tex

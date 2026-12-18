@@ -9,8 +9,8 @@ import arcade
 from network_stack.shared.factory import get_scanner
 from renderer.bitmap_text import BitmapText
 from common.logger import get_logger
-from network_stack.messages.messages import ClientConnectionState
-from common.keymapper import key_to_char
+from game_engine.state_machine import ClientStateAction
+from network_stack.messages.messages import ClientConnectionState, JoinMode
 
 # Defaults used when no config is available; can be overridden by the window later.
 _DEFAULT_BASE_ADDR = "192.168"
@@ -81,8 +81,10 @@ class ServerFinderView(arcade.View):
         self.server_list_sprites = arcade.SpriteList()
         self._cached_server_key = None
         self.writing = False
+        self._opening_chat = False
         self.text_msg = ""
         self.chat_sprites = arcade.SpriteList()
+        self.player_sprites = arcade.SpriteList()
         self.max_chat_line_len = 40
         self._start_scan()
 
@@ -132,13 +134,43 @@ class ServerFinderView(arcade.View):
         if self.window.connection_state == ClientConnectionState.DISCONNECTED:
             self.window.connection_state = ClientConnectionState.NONE
             self._connected = False
-            self.chat_sprites = arcade.SpriteList()
+            self._connecting = False
+            self.player_sprites = arcade.SpriteList()
+
+            if self.window.connection_state_msg is not None:
+                sprites = arcade.SpriteList()
+                chat_x = SERVER_LIST_X + 320 * self.zoom
+                chat_y = self.window.height - SERVER_LIST_Y * self.zoom
+                line = self.bitmap_text.create_text_sprites(
+                    self.window.connection_state_msg,
+                    chat_x,
+                    chat_y,
+                    color=(0xFF, 0xFF, 0x00),
+                )
+                for s in line:
+                    sprites.append(s)
+                self.chat_sprites = sprites
+            else:
+                self.chat_sprites = arcade.SpriteList()
+
             if not self._scanning:
                 self._start_scan()
 
         if self._connected:
-            if self.window.shop is not None:
+            if self.window.join_mode == JoinMode.SPECTATE:
+                if self.window.session_end:
+                    self.window.view_complete(ClientStateAction.END)
+                    return
+                if self.window.shop_ready():
+                    self.window.view_complete()
+                    return
+                simulation = self.window.client_simulation
+                if simulation is not None and simulation.has_state():
+                    self.window.view_complete(ClientStateAction.SPECTATE)
+                    return
+            elif self.window.shop_ready():
                 self.window.view_complete()
+                return
 
         if self._scanning:
             self._scan_elapsed += delta_time
@@ -154,9 +186,6 @@ class ServerFinderView(arcade.View):
                 )
                 self._name_sent = True
 
-            # simulation = self.window.client_simulation
-            # if simulation is not None and simulation.has_state():
-            #     self.window.view_complete()
             if self.window.connection_state == ClientConnectionState.CONNECTED:
                 self._connected = True
                 self._connecting = False
@@ -177,6 +206,7 @@ class ServerFinderView(arcade.View):
                     self._start_scan()
 
         if self._connected:
+            # Chat
             chat_x = SERVER_LIST_X + 320 * self.zoom
             chat_y = self.window.height - SERVER_LIST_Y * self.zoom
             chat_line_h = LINE_HEIGHT * self.zoom
@@ -212,6 +242,34 @@ class ServerFinderView(arcade.View):
                 for s in line:
                     sprites.append(s)
             self.chat_sprites = sprites
+
+            # Players
+            players_x = SERVER_LIST_X - 60 * self.zoom
+            players_y = self.window.height - SERVER_LIST_Y * self.zoom
+            players_line_h = LINE_HEIGHT * self.zoom
+            sprites = arcade.SpriteList()
+            msg_color = (0x8B, 0x8B, 0x8B)
+            line = self.bitmap_text.create_text_sprites(
+                "Players:",
+                players_x,
+                players_y,
+                color=(0xFF, 0xFF, 0xFF),
+            )
+            for s in line:
+                sprites.append(s)
+            players = self.window.lobby_players
+            N = 27
+            show_players = players if len(players) <= N else players[len(players) - N:len(players)]
+            for i, message in enumerate(show_players):
+                line = self.bitmap_text.create_text_sprites(
+                    message,
+                    players_x,
+                    players_y - (i + 1) * players_line_h,
+                    color=msg_color,
+                )
+                for s in line:
+                    sprites.append(s)
+            self.player_sprites = sprites
 
     def _rebuild_server_list(self) -> None:
         """Rebuild server list sprites only when state changes."""
@@ -297,14 +355,17 @@ class ServerFinderView(arcade.View):
         self.bg_sprite_list.draw(pixelated=True)
         self.server_list_sprites.draw(pixelated=True)
         self.chat_sprites.draw(pixelated=True)
+        self.player_sprites.draw(pixelated=True)
 
     # ------------------------------------------------------------------
     # Input
     # ------------------------------------------------------------------
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
+        self._opening_chat = False
         if self._connected and not self.writing and symbol == arcade.key.Y:
             self.writing = True
+            self._opening_chat = True
             self.text_msg = ""
         elif self._connected and self.writing:
             if symbol == arcade.key.ESCAPE:
@@ -313,20 +374,11 @@ class ServerFinderView(arcade.View):
                 self.writing = False
                 self.window.send_chat(self.text_msg)
             elif symbol == arcade.key.BACKSPACE:
-                if self.text_msg:
-                    self.text_msg = self.text_msg[:-1]
-                    self.player_name = self.text_msg
-            else:
-                char = key_to_char(symbol, modifiers, is_text=True)
-                if char and len(self.text_msg) < self.max_chat_line_len:
-                    self.text_msg += char
-                    self.player_name = self.text_msg
+                self.text_msg = self.text_msg[:-1]
             return
         else:
             if symbol == arcade.key.ESCAPE:
-                from renderer.views.main_menu_view import MainMenuView
-
-                self.window.show_view(MainMenuView())
+                self.window.view_complete(ClientStateAction.RESTART)
             elif symbol == arcade.key.R:
                 self._start_scan()
             elif symbol == arcade.key.UP:
@@ -338,6 +390,17 @@ class ServerFinderView(arcade.View):
             elif symbol in (arcade.key.RETURN, arcade.key.ENTER):
                 if self._servers and not self._connected:
                     self._connect(self._servers[self._selected])
+
+    def on_text(self, text: str) -> None:
+        if not self._connected or not self.writing:
+            return
+        if self._opening_chat:
+            self._opening_chat = False
+            if text.lower() == "y":
+                return
+
+        remaining = self.max_chat_line_len - len(self.text_msg)
+        self.text_msg += "".join(char for char in text if char.isprintable())[:remaining]
 
     # ------------------------------------------------------------------
     # Connection

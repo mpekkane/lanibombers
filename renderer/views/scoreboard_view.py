@@ -145,11 +145,13 @@ class ScoreboardView(arcade.View):
         """Build recolored player sprites for top 4 ranked players."""
         z = self.zoom
         ranked = sorted(self.players, key=lambda p: p.score, reverse=True)[:4]
+        self.player_sprite_list = arcade.SpriteList()
+        if not ranked:
+            return
         top_score = ranked[0].score
         draw_count = sum(1 for p in ranked if p.score == top_score)
         is_draw = draw_count > 1
 
-        self.player_sprite_list = arcade.SpriteList()
         for i, player in enumerate(ranked):
             prefix = APPEARANCE_PREFIX[player.appearance]
             if is_draw and player.score == top_score:
@@ -219,5 +221,10 @@ class ScoreboardView(arcade.View):
             self._disconnect_and_return()
 
     def _disconnect_and_return(self):
+        # Return to the menu via RESTART -> MENU. The scoreboard can be shown
+        # while the state machine is in either SHOP or ENDING; a plain
+        # view_complete() would advance SHOP -> GAME and desync, so force MENU.
+        from game_engine.state_machine import ClientStateAction
+
         self.window.connection_state = ClientConnectionState.NONE
-        self.window.view_complete()
+        self.window.view_complete(ClientStateAction.RESTART)

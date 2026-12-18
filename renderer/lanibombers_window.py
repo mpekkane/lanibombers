@@ -21,6 +21,9 @@ from network_stack.messages.messages import (
     ClientConnectionStateMessage,
     ClientConnectionState,
     ChatText,
+    LobbyPlayers,
+    JoinMode,
+    JoinReply,
 )
 from common.bomb_dictionary import BombType, BOMB_NAME_TO_TYPE
 from common.keymapper import map_keys, parse_arcade_key
@@ -66,7 +69,10 @@ class LanibombersWindow(arcade.Window):
         local_ip: Optional[str] = None,
         player_config_path: Optional[str] = None,
         auto: bool = False,
-        show_stats: bool = False
+        show_stats: bool = False,
+        silent: bool = False,
+        music_volume: float = 0.5,
+        fx_volume: float = 1.0,
     ):
         super().__init__(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE, vsync=True)
         # FIXME: for debugging multiple processes as once
@@ -78,7 +84,12 @@ class LanibombersWindow(arcade.Window):
         # this is the default behavior
         # self.atlas = self.ctx.default_atlas
 
-        self.sound_engine: SoundEngine = SoundEngine(music_volume=0.5, fx_volume=1.0)
+        if silent:
+            music_volume = 0.0
+            fx_volume = 0.0
+        self.sound_engine: SoundEngine = SoundEngine(
+            music_volume=music_volume, fx_volume=fx_volume
+        )
         self.player_config: dict | None = None
         self.client_config: dict | None = None
         self.network_client: BomberNetworkClient | None = None
@@ -109,7 +120,10 @@ class LanibombersWindow(arcade.Window):
         self.auto = auto
         self.log = get_logger()
         self.connection_state = ClientConnectionState.NONE
+        self.join_mode: JoinMode | None = None
+        self.connection_state_msg = None
         self.chat_log = []
+        self.lobby_players = []
 
         if self.auto:
             self._auto_running = True
@@ -168,6 +182,9 @@ class LanibombersWindow(arcade.Window):
         elif state == ClientState.SHOP:
             while not (self.got_shop and self.got_session):
                 Clock.sleep(1)
+                # FIXME: this is not good, only for saving for missed TCP packages
+                # so the last game -> shop change will result in the scoreboard
+                # This might cause issues
                 if self.session_end:
                     self.sound_engine.scoreboard()
                     assert self.standings is not None
@@ -185,22 +202,21 @@ class LanibombersWindow(arcade.Window):
             view.bind_input_callback(self.on_press)
             self.sound_engine.shop()
             return view
-        elif state == ClientState.GAME:
-            self.create_game_simulation()
-            ok = False
-            while not ok:
-                ok = (
-                    self.client_simulation is not None
-                    and self.client_simulation.has_state()
-                )
-                Clock.sleep(0.1)
+        elif state in (ClientState.GAME, ClientState.SPECTATE):
+            spectating = state == ClientState.SPECTATE
+            if not spectating:
+                self.create_game_simulation()
+                while not self.client_simulation.has_state():
+                    Clock.sleep(0.1)
             view = GameView(
                 self.get_render_state,
                 client_player_name=self.name,
                 item_hotkeys=self.item_hotkeys,
                 show_stats=self.show_stats,
+                spectating=spectating,
             )
-            view.bind_input_callback(self.on_press)
+            if not spectating:
+                view.bind_input_callback(self.on_press)
             self.sound_engine.game()
             return view
         # TODO: ending view
@@ -223,18 +239,20 @@ class LanibombersWindow(arcade.Window):
         elif state == ClientState.SETUP:
             return
         elif state == ClientState.CONNECT:
-            return
+            self.chat_log = []
         elif state == ClientState.LOBBY:
             return
         elif state == ClientState.SHOP:
             self.shop = None
             self.got_shop = False
             self.got_session = False
-        elif state == ClientState.GAME:
+            self.session_end = False
+        elif state in (ClientState.GAME, ClientState.SPECTATE):
             self.client_simulation = None
             self.countdown = None
             self.countdown_value_started_at = None
         elif state == ClientState.ENDING:
+            self.session_end = False
             return
         elif state == ClientState.QUIT:
             return
@@ -245,6 +263,17 @@ class LanibombersWindow(arcade.Window):
 
     def connect(self, host: str, port: int, player_config: dict) -> None:
         """Create and start a BomberNetworkClient for the given server."""
+        self.join_mode = None
+        self.connection_state = ClientConnectionState.NONE
+        self.shop = None
+        self.got_shop = False
+        self.got_session = False
+        self.session_end = False
+        self.standings = None
+        self.next_rounds_left = None
+        self.client_simulation = None
+        self.countdown = None
+        self.countdown_value_started_at = None
         client = BomberNetworkClient(_CLIENT_CFG_PATH, self.local_ip)
         client.server_ip = host
         client.server_port = port
@@ -262,6 +291,8 @@ class LanibombersWindow(arcade.Window):
         client.set_callback(Countdown, self._on_countdown)
         client.set_callback(ClientConnectionStateMessage, self._on_client_state)
         client.set_callback(ChatText, self._on_chat)
+        client.set_callback(LobbyPlayers, self._on_lobby_players)
+        client.set_callback(JoinReply, self._on_join_reply)
         client.set_on_disconnect(self._on_disconnect)
         client.start()
 
@@ -272,8 +303,25 @@ class LanibombersWindow(arcade.Window):
         else:
             self.setup_input()
 
+    def _on_join_reply(self, msg: JoinReply) -> None:
+        if msg.mode == JoinMode.SPECTATE and self.client_simulation is None:
+            self.create_game_simulation()
+        self.join_mode = msg.mode
+
+    def shop_ready(self) -> bool:
+        return (
+            self.got_session
+            and bool(self.next_rounds_left)
+            and self.shop is not None
+            and self.shop.get_player(self.name or "Player") is not None
+        )
+
     def _on_client_state(self, msg: ClientConnectionStateMessage) -> None:
         self.connection_state = msg.state
+        if msg.msg is not None and len(msg.msg) > 0:
+            self.connection_state_msg = msg.msg
+        else:
+            self.connection_state_msg = None
 
     def _on_chat(self, msg: ChatText) -> None:
         m = re.fullmatch(r"<([^>]+)>\s*(.*)", msg.text)
@@ -282,6 +330,12 @@ class LanibombersWindow(arcade.Window):
             content = m.group(2)
         self.chat_log.append(f"{msg.text}")
         self._easteregg(content)
+
+    def _on_lobby_players(self, msg: LobbyPlayers) -> None:
+        self.lobby_players = []
+        for player in msg.players:
+            name = player.name
+            self.lobby_players.append(name)
 
     def send_chat(self, msg: str) -> None:
         if self.network_client is not None:
@@ -295,15 +349,16 @@ class LanibombersWindow(arcade.Window):
         self.connection_state = ClientConnectionState.DISCONNECTED
 
     def _on_shop_state(self, msg: ShopState) -> None:
-        shop = ShopState.to_shop(msg)
         if not self.got_shop:
-            self.shop = shop
+            self.shop = ShopState.to_shop(msg)
             self.got_shop = True
         else:
-            self.shop.cursor_positions = shop.cursor_positions
-            self.shop.state = shop.state
-            self.shop.items = shop.items
-            self.shop.players = shop.players
+            self.shop.update_state(
+                items=msg.items,
+                state=msg.state,
+                cursor_positions=msg.cursor_positions,
+                players=msg.players,
+            )
 
     def _on_session_info(self, msg: SessionInfo) -> None:
         self.next_rounds_left = msg.rounds_left
@@ -418,12 +473,15 @@ class LanibombersWindow(arcade.Window):
     def _send_select(self, bomb_type: BombType) -> None:
         """Send a ClientSelect message for the given BombType."""
         assert self.network_client is not None
-        idx = list(BombType).index(bomb_type)
+        idx = int(bomb_type)
         self.network_client.send(ClientSelect(bomb_type=idx))  # type: ignore[call-arg]
 
     def on_press(self, symbol: int, modifiers: int) -> None:
         """Translate arcade key press to a network message and send to server."""
-        if self.network_client is None:
+        if (
+            self.network_client is None
+            or self.state_machine.get_state() == ClientState.SPECTATE
+        ):
             return
         if symbol in self._hotkey_keys:
             self._send_select(self._hotkey_keys[symbol])
@@ -528,7 +586,7 @@ class LanibombersWindow(arcade.Window):
                             right=self._right,
                             up=self._up,
                             down=self._down,
-                            fire=self._fire
+                            fire=self._fire,
                         )
 
                     if shop_ai is not None:
@@ -549,6 +607,8 @@ class LanibombersWindow(arcade.Window):
                 action = random.choice(actions)
                 self.on_press(action, 0)
                 Clock.sleep(random.random())
+            elif state == ClientState.SPECTATE:
+                Clock.sleep(0.1)
             elif state == ClientState.ENDING:
                 pass
             elif state == ClientState.QUIT:

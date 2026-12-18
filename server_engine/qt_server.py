@@ -4,6 +4,7 @@ from server_engine.server_base import BomberServerBase
 
 import sys
 import copy
+from dataclasses import asdict
 import tempfile
 from pathlib import Path
 from typing import Optional, Any
@@ -11,11 +12,15 @@ from typing import Optional, Any
 import yaml
 
 from common.config_reader import resource_path
-from game_engine.session_parser import Session
+from network_stack.shared.web_utils import get_local_ip
+from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from game_engine.shop_pricing import (
+    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+)
 from game_engine.spawn_points import SpawnType
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QFontDatabase, QCloseEvent
+from PySide6.QtCore import Qt, QRectF
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QCloseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -72,6 +77,53 @@ class _MainWindow(QMainWindow):
         event.accept()
 
 
+class _AlertSwitch(QPushButton):
+    """Compact push button with a painted, sliding red-alert switch."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        height = max(14.0, min(20.0, self.height() * 0.38))
+        width = height * 1.85
+        margin = max(10.0, self.height() * 0.22)
+        track = QRectF(
+            self.width() - width - margin,
+            (self.height() - height) / 2.0,
+            width,
+            height,
+        )
+
+        active = self.isChecked() and self.isEnabled()
+        if active:
+            glow = track.adjusted(-3, -3, 3, 3)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 25, 25, 75))
+            painter.drawRoundedRect(glow, glow.height() / 2, glow.height() / 2)
+
+        painter.setPen(QPen(QColor("#ffb4b4" if active else "#0a0f17"), 1.2))
+        painter.setBrush(QColor("#d91515" if active else "#202a38"))
+        painter.drawRoundedRect(track, height / 2, height / 2)
+
+        knob_diameter = height - 5.0
+        knob_x = (
+            track.right() - knob_diameter - 2.5
+            if active
+            else track.left() + 2.5
+        )
+        knob = QRectF(
+            knob_x,
+            track.top() + 2.5,
+            knob_diameter,
+            knob_diameter,
+        )
+        painter.setPen(QPen(QColor("#ffe4e4" if active else "#94a3b8"), 1.0))
+        painter.setBrush(QColor("#fff5f5" if active else "#cbd5e1"))
+        painter.drawEllipse(knob)
+
+
 class QtBomberServer(BomberServerBase):
     """
     Modern PySide6 (Qt6) server GUI.
@@ -91,6 +143,7 @@ class QtBomberServer(BomberServerBase):
         log_path: str = "logs/server.log",
         font_size: int = 24,
         ui_scale: float = 1.0,
+        use_lights: bool = False,
     ) -> None:
         self._quit_requested = False
         self._start_requested = False
@@ -115,11 +168,14 @@ class QtBomberServer(BomberServerBase):
         self.start_button: Optional[QPushButton] = None
         self.session_button: Optional[QPushButton] = None
         self.quit_button: Optional[QPushButton] = None
+        self.alert_button: Optional[QPushButton] = None
         self.state_value: Optional[QLabel] = None
         self.players_value: Optional[QLabel] = None
         self.rounds_value: Optional[QLabel] = None
         self.ping_value: Optional[QLabel] = None
+        self.ip_value: Optional[QLabel] = None
         self.players_list: Optional[QListWidget] = None
+        self._player_rows_key: tuple | None = None
         self.log_view: Optional[QPlainTextEdit] = None
         self.footer_label: Optional[QLabel] = None
 
@@ -133,6 +189,7 @@ class QtBomberServer(BomberServerBase):
             headless,
             map_path,
             log=lambda _text: None,
+            use_lights=use_lights,
         )
 
         self.session_config = self._load_session_config_dict(self.session_path)
@@ -207,6 +264,13 @@ class QtBomberServer(BomberServerBase):
             return False
         self._stop_server_requested = False
         return True
+
+    def ui_fatal_error(self, message: str) -> None:
+        from common.logger import get_logger
+
+        get_logger().error(message)
+        if self.app is not None:
+            QMessageBox.critical(self.win, "Server error", message)
 
     ##################
     # widget construction
@@ -286,7 +350,15 @@ class QtBomberServer(BomberServerBase):
         self.quit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.quit_button.clicked.connect(self._on_stop_or_quit)
 
-        for btn in (self.start_button, self.session_button, self.quit_button):
+        self.alert_button = _AlertSwitch("RED ALERT")
+        self.alert_button.setObjectName("alertBtn")
+        self.alert_button.setCheckable(True)
+        self.alert_button.setToolTip("Toggle the lobby red alert")
+        self.alert_button.setAccessibleName("Lobby red alert")
+        self.alert_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.alert_button.clicked.connect(self._on_alert)
+
+        for btn in (self.start_button, self.session_button, self.quit_button, self.alert_button):
             btn.setProperty("kind", "action")
             lay.addWidget(btn)
 
@@ -302,12 +374,14 @@ class QtBomberServer(BomberServerBase):
         self.players_value = QLabel("0")
         self.rounds_value = QLabel("0")
         self.ping_value = QLabel("-")
+        self.ip_value = QLabel(get_local_ip())
 
         cards = [
             ("STATE", self.state_value),
             ("PLAYERS", self.players_value),
             ("ROUNDS LEFT", self.rounds_value),
             ("PING / PONG", self.ping_value),
+            ("SERVER IP", self.ip_value),
         ]
         for col, (title, value) in enumerate(cards):
             grid.addWidget(self._make_card(title, value), 0, col)
@@ -389,6 +463,7 @@ class QtBomberServer(BomberServerBase):
         self.app.setFont(QFont(self._sans_family, base))
         if self.players_list is not None:
             self.players_list.setFont(QFont(self._mono_family, max(9, round(14 * scale))))
+            self._player_rows_key = None
         if self.log_view is not None:
             self.log_view.setFont(QFont(self._mono_family, max(9, round(13 * scale))))
         self.win.setStyleSheet(self._stylesheet(scale))
@@ -433,6 +508,15 @@ class QtBomberServer(BomberServerBase):
             selection-background-color: #1d4ed8;
         }}
         QListWidget#players::item {{ padding: {px(3)}px {px(4)}px; }}
+        QPushButton#kickBtn {{
+            background: #334155;
+            color: #ffffff;
+            border: none;
+            border-radius: {px(5)}px;
+            padding: {px(4)}px {px(10)}px;
+        }}
+        QPushButton#kickBtn:hover {{ background: #b91c1c; }}
+        QPushButton#kickBtn:disabled {{ color: #94a3b8; }}
 
         QLabel#footer {{ color: #6b7c99; font-size: {px(13)}px; padding-top: {px(2)}px; }}
 
@@ -451,6 +535,48 @@ class QtBomberServer(BomberServerBase):
         QPushButton#quitBtn {{ background: #dc2626; }}
         QPushButton#quitBtn:hover {{ background: #b91c1c; }}
         QPushButton:disabled {{ background: #334155; color: #94a3b8; }}
+        QPushButton#alertBtn {{
+            min-width: {px(54)}px;
+            /* Two fewer vertical padding pixels compensate for the casing border,
+               keeping this control level with the other header buttons. */
+            padding: {px(9)}px {px(58)}px {px(9)}px {px(16)}px;
+            background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+                stop:0 #4b5563, stop:0.48 #252d38, stop:1 #111827);
+            border: {px(2)}px solid #687386;
+            border-bottom-color: #080c12;
+            border-radius: {px(9)}px;
+            color: #cbd5e1;
+            font-size: {px(11)}px;
+            font-weight: 900;
+            letter-spacing: {px(1)}px;
+        }}
+        QPushButton#alertBtn:hover {{
+            background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+                stop:0 #606b7c, stop:0.48 #303947, stop:1 #18202c);
+            border-color: #94a3b8;
+            color: #ffffff;
+        }}
+        QPushButton#alertBtn:pressed {{
+            background: #141a23;
+            border-color: #05070a;
+        }}
+        QPushButton#alertBtn:checked {{
+            background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+                stop:0 #641d24, stop:0.5 #3b1118, stop:1 #20080d);
+            border: {px(2)}px solid #e03b47;
+            border-bottom-color: #160307;
+            color: #ffffff;
+        }}
+        QPushButton#alertBtn:checked:hover {{
+            background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+                stop:0 #7f242c, stop:0.5 #4c151c, stop:1 #290a0f);
+            border-color: #ffe0e0;
+        }}
+        QPushButton#alertBtn:disabled {{
+            background: #1d2633;
+            border-color: #344154;
+            color: #64748b;
+        }}
 
         QScrollBar:vertical {{ background: transparent; width: {px(12)}px; margin: {px(2)}px; }}
         QScrollBar::handle:vertical {{ background: #2b3a59; border-radius: {px(5)}px; min-height: {px(30)}px; }}
@@ -504,8 +630,9 @@ class QtBomberServer(BomberServerBase):
         if self.state_value is None:
             return
         state = self.state_machine.get_state()
+        self.alert_button.setChecked(self.lobby_alert)
         self.state_value.setText(state.name)
-        self.players_value.setText(str(len(self.players)))
+        self.players_value.setText(str(len(self.players) + len(self.pending_players)))
         self.rounds_value.setText(str(self.rounds_left))
 
         if self.average_ping >= 0:
@@ -522,33 +649,55 @@ class QtBomberServer(BomberServerBase):
         if self.players_list is None:
             return
 
+        players = sorted(self.players, key=lambda player: player.score, reverse=True)
+        spectators = list(self.pending_players.values())
+        players.extend(spectators)
+        rows_key = tuple((p.id, p.name, p.score, p.money, p in spectators) for p in players)
+        if rows_key == self._player_rows_key:
+            return
+        self._player_rows_key = rows_key
+
         scroll = self.players_list.verticalScrollBar()
         prev = scroll.value()
 
         self.players_list.clear()
-        if not self.players:
+        if not players:
             self.players_list.addItem("No players connected")
             return
 
-        rows = self.get_scoreboard_rows()
-        for i, (name, score) in enumerate(rows, start=1):
-            player = self._get_session_player_by_name(name)
-            if player is None:
-                line = f"{i:>2}.  {name:<18} score={score:<5}"
+        for rank, player in enumerate(players, start=1):
+            item = QListWidgetItem(self.players_list)
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(4, 3, 4, 3)
+            label = QLabel()
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setFont(self.players_list.font())
+            if player in spectators:
+                label.setText(f"     {player.name:<18} spectating")
             else:
-                line = (
-                    f"{i:>2}.  {player.name:<18} "
+                label.setText(
+                    f"{rank:>2}.  {player.name:<18} "
                     f"score={player.score:<5} money={player.money:<5}"
                 )
-            self.players_list.addItem(line)
+            layout.addWidget(label, 1)
+            kick_button = QPushButton("Kick")
+            kick_button.setObjectName("kickBtn")
+            kick_button.setAccessibleName(f"Kick {player.name}")
+            kick_button.clicked.connect(
+                lambda _checked, target=player, button=kick_button: self._kick_player(
+                    target, button
+                )
+            )
+            layout.addWidget(kick_button)
+            item.setSizeHint(row.sizeHint())
+            self.players_list.setItemWidget(item, row)
 
         scroll.setValue(min(prev, scroll.maximum()))
 
-    def _get_session_player_by_name(self, name: str):
-        for player in self.players:
-            if player.name == name:
-                return player
-        return None
+    def _kick_player(self, player: SessionPlayer, button: QPushButton) -> None:
+        if self.kick_player(player):
+            button.setEnabled(False)
 
     def _update_log_tail(self) -> None:
         if self.log_view is None:
@@ -576,7 +725,7 @@ class QtBomberServer(BomberServerBase):
         return [line.rstrip("\n") for line in lines[-max_lines:]]
 
     def _update_controls(self) -> None:
-        if self.start_button is None or self.session_button is None or self.quit_button is None:
+        if self.start_button is None or self.session_button is None or self.quit_button is None or self.alert_button is None:
             return
 
         state = self.state_machine.get_state()
@@ -586,16 +735,19 @@ class QtBomberServer(BomberServerBase):
             self.start_button.setEnabled(True)
             self.session_button.setEnabled(True)
             self.quit_button.setText("Quit")
+            self.alert_button.setEnabled(False)
         elif state.name == "LOBBY":
             self.start_button.setText("Start game")
             self.start_button.setEnabled(len(self.players) > 0)
             self.session_button.setEnabled(False)
             self.quit_button.setText("Stop")
+            self.alert_button.setEnabled(True)
         else:
             self.start_button.setText("Start game")
             self.start_button.setEnabled(False)
             self.session_button.setEnabled(False)
             self.quit_button.setText("Stop")
+            self.alert_button.setEnabled(False)
 
     def _footer_text(self) -> str:
         state = self.state_machine.get_state()
@@ -630,6 +782,11 @@ class QtBomberServer(BomberServerBase):
         else:
             self._stop_server_requested = True
 
+    def _on_alert(self) -> None:
+        self.toggle_lobby_alert()
+        if self.alert_button is not None:
+            self.alert_button.setChecked(self.lobby_alert)
+
     ##################
     # session config (pure logic, shared with the Tk version)
     ##################
@@ -649,26 +806,39 @@ class QtBomberServer(BomberServerBase):
     def _default_session_config_dict(self) -> dict[str, Any]:
         return {
             "starting_money": getattr(self.session, "starting_money", 500),
-            "floating_market": getattr(self.session, "floating_market", False),
+            "floating_market": self.session.floating_market,
+            "market_increment": self.session.market_increment,
+            **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
             "spawn_type": SpawnType(getattr(self.session, "spawn_type", SpawnType.EDGES)),
+            "scoring_type": self.session.scoring_type,
+            "count_monster_kills": self.session.count_monster_kills,
+            **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
+            "money_inject": int(getattr(self.session, "money_inject", 500)),
+            "base_dig_power": int(getattr(self.session, "base_dig_power", 1)),
             "maps": [],
         }
 
     def _normalize_session_config_dict(self, data: dict[str, Any]) -> dict[str, Any]:
         config = copy.deepcopy(data)
         config.setdefault("starting_money", 500)
-        config.setdefault("floating_market", False)
         config.setdefault("damage_multiplier", 1.0)
         config.setdefault("speed_multiplier", 1.0)
         config.setdefault("spawn_type", SpawnType.EDGES)
+        config.setdefault("scoring_type", ScoringType.SURVIVAL)
         config.setdefault("round_time", 60)
+        config.setdefault("money_inject", 500)
+        config.setdefault("base_dig_power", 1)
         config.setdefault("maps", [])
 
         config["starting_money"] = int(config["starting_money"])
-        config["floating_market"] = bool(config["floating_market"])
+        config["floating_market"] = MarketType.from_config(
+            config.get("floating_market", MarketType.STATIC)
+        )
+        config.update(asdict(MarketParameters.from_config(config)))
+        config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -677,7 +847,13 @@ class QtBomberServer(BomberServerBase):
             config["spawn_type"] = SpawnType[spawn_type]
         else:
             config["spawn_type"] = SpawnType(spawn_type)
+        config["scoring_type"] = ScoringType(config["scoring_type"])
+        config["count_monster_kills"] = bool(config.get("count_monster_kills", True))
+        for key in COMBO_WEIGHT_LABELS:
+            config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
+        config["money_inject"] = int(config["money_inject"])
+        config["base_dig_power"] = int(config["base_dig_power"])
         if not isinstance(config["maps"], list):
             config["maps"] = []
         return config
@@ -785,6 +961,8 @@ class QtBomberServer(BomberServerBase):
         with path.open("w", encoding="utf-8") as f:
             serializable_config = self._normalize_session_config_dict(config)
             serializable_config["spawn_type"] = int(serializable_config["spawn_type"])
+            serializable_config["floating_market"] = int(serializable_config["floating_market"])
+            serializable_config["scoring_type"] = int(serializable_config["scoring_type"])
             yaml.dump(serializable_config, f, default_flow_style=False, sort_keys=False)
 
     ##################
@@ -851,8 +1029,13 @@ class SessionEditorDialog(QDialog):
         self.money.setRange(0, 100_000_000)
         self.money.setValue(int(config["starting_money"]))
 
-        self.floating = QCheckBox("Enabled")
-        self.floating.setChecked(bool(config["floating_market"]))
+        self.market_type = QComboBox()
+        for market in MarketType:
+            self.market_type.addItem(market.to_string(), int(market))
+        self.market_type.setCurrentIndex(
+            self.market_type.findData(int(config["floating_market"]))
+        )
+        self.market_inputs: dict[str, QSpinBox | QDoubleSpinBox | QCheckBox] = {}
 
         self.damage = QDoubleSpinBox()
         self.damage.setRange(0.0, 1000.0)
@@ -871,16 +1054,79 @@ class SessionEditorDialog(QDialog):
             self.spawn.addItem(st.to_string())
         self.spawn.setCurrentText(config["spawn_type"].to_string())
 
+        self.scoring_type = QComboBox()
+        for scoring_type in ScoringType:
+            self.scoring_type.addItem(scoring_type.to_string(), int(scoring_type))
+        self.scoring_type.setCurrentIndex(
+            self.scoring_type.findData(int(config["scoring_type"]))
+        )
+
         self.round_time = QSpinBox()
         self.round_time.setRange(0, 1_000_000)
         self.round_time.setValue(int(config["round_time"]))
 
+        self.money_inject = QSpinBox()
+        self.money_inject.setRange(0, 100_000_000)
+        self.money_inject.setValue(int(config["money_inject"]))
+
+        self.base_dig_power = QSpinBox()
+        self.base_dig_power.setRange(0, 100_000_000)
+        self.base_dig_power.setValue(int(config["base_dig_power"]))
+
         form.addRow("Starting money", self.money)
-        form.addRow("Floating market", self.floating)
+        form.addRow("Market type", self.market_type)
+        for fields in MARKET_FIELDS.values():
+            for key, label in fields.items():
+                if isinstance(config[key], bool):
+                    widget = QCheckBox()
+                elif isinstance(config[key], int):
+                    widget = QSpinBox()
+                    widget.setRange(0 if key == "restock" else 1, 100_000_000)
+                else:
+                    widget = QDoubleSpinBox()
+                    widget.setDecimals(4)
+                    widget.setRange(0, 100)
+                    widget.setSingleStep(0.01)
+                self.market_inputs[key] = widget
+                form.addRow(label, widget)
+
+        self._load_market_inputs(config)
+
+        def update_market_visibility() -> None:
+            visible = MARKET_FIELDS.get(self.market_type.currentData(), {})
+            for key, widget in self.market_inputs.items():
+                form.setRowVisible(widget, key in visible)
+
+        self.market_type.currentIndexChanged.connect(update_market_visibility)
+        update_market_visibility()
+
         form.addRow("Damage multiplier", self.damage)
         form.addRow("Speed multiplier", self.speed)
         form.addRow("Spawn type", self.spawn)
+        form.addRow("Scoring type", self.scoring_type)
+        self.count_monster_kills = QCheckBox()
+        self.count_monster_kills.setChecked(config["count_monster_kills"])
+        form.addRow("Count monster kills", self.count_monster_kills)
+        self.combo_weights: dict[str, QDoubleSpinBox] = {}
+        for key, label in COMBO_WEIGHT_LABELS.items():
+            weight = QDoubleSpinBox()
+            weight.setRange(-1_000_000, 1_000_000)
+            weight.setDecimals(4)
+            weight.setSingleStep(0.1)
+            weight.setValue(config[key])
+            self.combo_weights[key] = weight
+            form.addRow(label, weight)
+
+        def update_combo_weight_visibility() -> None:
+            show_weights = self.scoring_type.currentData() == ScoringType.COMBO
+            for weight in self.combo_weights.values():
+                form.setRowVisible(weight, show_weights)
+
+        self.scoring_type.currentIndexChanged.connect(update_combo_weight_visibility)
+        update_combo_weight_visibility()
         form.addRow("Round time (s)", self.round_time)
+        form.addRow("Money after each round", self.money_inject)
+        form.addRow("Base dig power", self.base_dig_power)
         root.addLayout(form)
 
         maps_header = QHBoxLayout()
@@ -1009,15 +1255,31 @@ class SessionEditorDialog(QDialog):
 
     # --- collect / actions ---
 
+    def _load_market_inputs(self, config: dict[str, Any]) -> None:
+        for key, widget in self.market_inputs.items():
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(config[key])
+            else:
+                widget.setValue(config[key])
+
     def _collect(self) -> Optional[dict[str, Any]]:
         try:
             config = {
                 "starting_money": int(self.money.value()),
-                "floating_market": self.floating.isChecked(),
+                "floating_market": MarketType(self.market_type.currentData()),
+                **{
+                    key: widget.isChecked() if isinstance(widget, QCheckBox) else widget.value()
+                    for key, widget in self.market_inputs.items()
+                },
                 "damage_multiplier": float(self.damage.value()),
                 "speed_multiplier": float(self.speed.value()),
                 "spawn_type": SpawnType.from_string(self.spawn.currentText()),
+                "scoring_type": ScoringType(self.scoring_type.currentData()),
+                "count_monster_kills": self.count_monster_kills.isChecked(),
+                **{key: weight.value() for key, weight in self.combo_weights.items()},
                 "round_time": int(self.round_time.value()),
+                "money_inject": int(self.money_inject.value()),
+                "base_dig_power": int(self.base_dig_power.value()),
                 "maps": [self.server._map_entry_to_yaml_value(e) for e in self.map_entries],
             }
             return self.server._normalize_session_config_dict(config)
@@ -1062,11 +1324,22 @@ class SessionEditorDialog(QDialog):
             return
         config = self.server._load_session_config_dict(Path(filename))
         self.money.setValue(int(config["starting_money"]))
-        self.floating.setChecked(bool(config["floating_market"]))
+        self.market_type.setCurrentIndex(
+            self.market_type.findData(int(config["floating_market"]))
+        )
+        self._load_market_inputs(config)
         self.damage.setValue(float(config["damage_multiplier"]))
         self.speed.setValue(float(config["speed_multiplier"]))
         self.spawn.setCurrentText(config["spawn_type"].to_string())
+        self.scoring_type.setCurrentIndex(
+            self.scoring_type.findData(int(config["scoring_type"]))
+        )
+        self.count_monster_kills.setChecked(config["count_monster_kills"])
+        for key, weight in self.combo_weights.items():
+            weight.setValue(config[key])
         self.round_time.setValue(int(config["round_time"]))
+        self.money_inject.setValue(int(config["money_inject"]))
+        self.base_dig_power.setValue(int(config["base_dig_power"]))
         self.map_entries = [
             self.server._normalize_map_entry_for_editor(e) for e in config.get("maps", [])
         ]
