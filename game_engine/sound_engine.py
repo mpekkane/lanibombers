@@ -78,7 +78,8 @@ class SoundEngine:
             return
         if self._game_playback is not None:
             arcade.stop_sound(self._game_playback)
-        self._shop_playback = self._play_music(self._shop_music, loop=True)
+        if self._shop_playback is None:
+            self._shop_playback = self._play_music(self._shop_music, loop=True)
 
     def game(self) -> None:
         if not self._music_enabled:

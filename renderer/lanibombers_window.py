@@ -149,10 +149,11 @@ class LanibombersWindow(arcade.Window):
             arcade.View: Returns the view to be rendered
         """
         state = self.state_machine.get_state()
-        self.sound_engine.stop_music()
+        # self.sound_engine.stop_music()
         if state == ClientState.STARTING:
             return TitleView()
         elif state == ClientState.MENU:
+            self.sound_engine.shop()
             return MainMenuView()
         elif state == ClientState.INFO:
             return InfoView()
