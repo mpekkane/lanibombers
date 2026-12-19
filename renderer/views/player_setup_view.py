@@ -266,8 +266,8 @@ class PlayerSetupView(arcade.View):
         """Initialize (or re-initialize) when this view becomes active."""
         arcade.set_background_color(arcade.color.BLACK)
 
-        self.zoom = 2
-        self.map_zoom = PREVIEW_ZOOM
+        self.zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
+        self.map_zoom = PREVIEW_ZOOM * self.zoom // 2
 
         # Current tab
         self._tab = TAB_PLAYER
@@ -363,7 +363,7 @@ class PlayerSetupView(arcade.View):
 
     def _init_sprite_lists(self):
         """Initialize all sprite lists."""
-        z = self.zoom  # base zoom (2)
+        z = self.zoom  # base zoom
 
         # --- Player tab background ---
         bg_path = os.path.join(GRAPHICS_PATH, "PLAYERSETUP1.png")
@@ -372,7 +372,7 @@ class PlayerSetupView(arcade.View):
         bg_sprite.texture = bg_texture
         bg_sprite.scale = z
         bg_sprite.center_x = (640 / 2) * z
-        bg_sprite.center_y = self.window.height - (480 / 2) * z
+        bg_sprite.center_y = self.window.canvas_height - (480 / 2) * z
         self.player_bg_sprite_list = arcade.SpriteList()
         self.player_bg_sprite_list.append(bg_sprite)
 
@@ -383,7 +383,7 @@ class PlayerSetupView(arcade.View):
         controls_bg_sprite.texture = controls_bg_texture
         controls_bg_sprite.scale = z
         controls_bg_sprite.center_x = (640 / 2) * z
-        controls_bg_sprite.center_y = self.window.height - (480 / 2) * z
+        controls_bg_sprite.center_y = self.window.canvas_height - (480 / 2) * z
         self.controls_bg_sprite_list = arcade.SpriteList()
         self.controls_bg_sprite_list.append(controls_bg_sprite)
 
@@ -393,8 +393,8 @@ class PlayerSetupView(arcade.View):
         weapons_bg_sprite = arcade.Sprite()
         weapons_bg_sprite.texture = weapons_bg_texture
         weapons_bg_sprite.scale = z
-        weapons_bg_sprite.center_x = self.window.width / 2
-        weapons_bg_sprite.center_y = self.window.height / 2
+        weapons_bg_sprite.center_x = self.window.canvas_width / 2
+        weapons_bg_sprite.center_y = self.window.canvas_height / 2
         self.weapons_bg_sprite_list = arcade.SpriteList()
         self.weapons_bg_sprite_list.append(weapons_bg_sprite)
 
@@ -406,7 +406,7 @@ class PlayerSetupView(arcade.View):
         self.card_sprite.scale = card_zoom
         # Card texture is 110x30; position center from design top-left
         card_left = 129 * z
-        card_top = self.window.height - 75 * z
+        card_top = self.window.canvas_height - 75 * z
         self.card_sprite.center_x = card_left + 55 * card_zoom
         self.card_sprite.center_y = card_top - 15 * card_zoom
         self.card_sprite.texture = self.transparent_texture
@@ -431,7 +431,7 @@ class PlayerSetupView(arcade.View):
         self.minimap_sprite_list = arcade.SpriteList()
         self.minimap_sprites = []
         map_x = 367 * z
-        map_y = self.window.height - 75 * z
+        map_y = self.window.canvas_height - 75 * z
 
         for ty in range(MINI_MAP_SIZE):
             row = []
@@ -473,7 +473,7 @@ class PlayerSetupView(arcade.View):
             sprite = arcade.Sprite()
             sprite.scale = self.zoom
             sprite.center_x = icons_start_x + i * icon_spacing + icon_spacing / 2
-            sprite.center_y = self.window.height - 15 * self.zoom
+            sprite.center_y = self.window.canvas_height - 15 * self.zoom
             sprite.texture = self.transparent_texture
             self.weapon_icon_sprites.append(sprite)
             self.weapon_icon_sprite_list.append(sprite)
@@ -491,7 +491,7 @@ class PlayerSetupView(arcade.View):
             sprite.scale = self.zoom
             sprite.texture = self.separator_texture
             sprite.center_x = icons_start_x + (i + 1) * icon_spacing
-            sprite.center_y = self.window.height - 15 * self.zoom
+            sprite.center_y = self.window.canvas_height - 15 * self.zoom
             self.separator_sprite_list.append(sprite)
 
         self.hotkey_text_sprites = arcade.SpriteList()
@@ -785,7 +785,7 @@ class PlayerSetupView(arcade.View):
                 text_width = char_width * len(hotkey_label)
                 icon_left_x = icons_start_x + i * icon_spacing
                 hotkey_x = icon_left_x + icon_size * z - text_width - 1 * z
-                hotkey_y = self.window.height - (icon_size - self.bitmap_text.char_height / z - 1) * z
+                hotkey_y = self.window.canvas_height - (icon_size - self.bitmap_text.char_height / z - 1) * z
                 hotkey_sprites = self.bitmap_text.create_text_sprites(
                     hotkey_label, hotkey_x, hotkey_y
                 )
@@ -798,8 +798,8 @@ class PlayerSetupView(arcade.View):
             return
         self._cached_save_selection = self._save_selection
 
-        cx = self.window.width / 2
-        cy = self.window.height / 2
+        cx = self.window.canvas_width / 2
+        cy = self.window.canvas_height / 2
 
         self.save_prompt_sprites = arcade.SpriteList()
 
@@ -851,7 +851,7 @@ class PlayerSetupView(arcade.View):
         if not fields:
             return
 
-        start_y = self.window.height - 98 * self.zoom
+        start_y = self.window.canvas_height - 98 * self.zoom
         line_height = 12 * self.zoom
 
         for i, menu_field in enumerate(fields):
@@ -893,7 +893,7 @@ class PlayerSetupView(arcade.View):
 
         for i, menu_field in enumerate(self.control_fields):
             is_selected = i == self.current_field_index
-            y = self.window.height - (start_y_design + i * line_height - 4) * z
+            y = self.window.canvas_height - (start_y_design + i * line_height - 4) * z
             color = (255, 255, 255, 255) if is_selected else (0x8B, 0x8B, 0x8B, 255)
 
             if is_selected and self.editing_hotkey:
@@ -917,9 +917,9 @@ class PlayerSetupView(arcade.View):
         # Design center positions (640x480 space) for each field value
         # Name centered at (241, 168), Appearance at (241, 192), Color at (241, 216)
         field_positions = [
-            (241 * z, self.window.height - 168 * z),
-            (241 * z, self.window.height - 192 * z),
-            (241 * z, self.window.height - 216 * z),
+            (241 * z, self.window.canvas_height - 168 * z),
+            (241 * z, self.window.canvas_height - 192 * z),
+            (241 * z, self.window.canvas_height - 216 * z),
         ]
 
         for i, menu_field in enumerate(self.player_fields[: self._net_start]):
@@ -959,7 +959,7 @@ class PlayerSetupView(arcade.View):
         value_x = 300 * z
 
         heading_sprites = self.bitmap_text.create_text_sprites(
-            "Network", label_x, self.window.height - 248 * z, color=(120, 200, 255, 255)
+            "Network", label_x, self.window.canvas_height - 248 * z, color=(120, 200, 255, 255)
         )
         for s in heading_sprites:
             self.menu_text_sprites.append(s)
@@ -967,7 +967,7 @@ class PlayerSetupView(arcade.View):
         for offset, menu_field in enumerate(self.player_fields[self._net_start :]):
             field_index = self._net_start + offset
             is_selected = field_index == self.current_field_index
-            y = self.window.height - (264 + offset * 16) * z
+            y = self.window.canvas_height - (264 + offset * 16) * z
             color = (255, 255, 255, 255) if is_selected else (0x8B, 0x8B, 0x8B, 255)
 
             label_sprites = self.bitmap_text.create_text_sprites(
@@ -1332,6 +1332,15 @@ class PlayerSetupView(arcade.View):
         }
 
         yaml_path = user_config_path("cfg/player.yaml")
+        # keep the settings this screen does not edit
+        try:
+            with open(yaml_path, "r") as f:
+                old_config = yaml.safe_load(f) or {}
+        except (yaml.YAMLError, IOError):
+            old_config = {}
+        if "fullscreen" in old_config:
+            config["fullscreen"] = old_config["fullscreen"]
+
         os.makedirs(os.path.dirname(yaml_path), exist_ok=True)
         with open(yaml_path, "w") as f:
             yaml.dump(config, f, default_flow_style=False, sort_keys=False)

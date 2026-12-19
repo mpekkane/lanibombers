@@ -106,14 +106,14 @@ class ScoreboardView(arcade.View):
         bg_sprite = arcade.Sprite()
         bg_sprite.texture = bg_texture
         bg_sprite.scale = z
-        bg_sprite.center_x = self.window.width / 2
-        bg_sprite.center_y = self.window.height / 2
+        bg_sprite.center_x = self.window.canvas_width / 2
+        bg_sprite.center_y = self.window.canvas_height / 2
         self.bg_sprite_list = arcade.SpriteList()
         self.bg_sprite_list.append(bg_sprite)
 
         # Background image offset: left edge and top edge in screen coords
-        self.bg_left = (self.window.width - 640 * z) / 2
-        self.bg_top = (self.window.height + 480 * z) / 2
+        self.bg_left = (self.window.canvas_width - 640 * z) / 2
+        self.bg_top = (self.window.canvas_height + 480 * z) / 2
 
         self._build_player_sprites()
         self._build_text_sprites()

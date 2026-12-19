@@ -61,7 +61,7 @@ class ServerFinderView(arcade.View):
         self._name_sent: bool = False
 
         # Rendering resources
-        self.zoom = min(self.window.width // 640, self.window.height // 480)
+        self.zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
 
         # Background image
         bg_path = os.path.join(GRAPHICS_PATH, "SERVERFINDER.png")
@@ -70,7 +70,7 @@ class ServerFinderView(arcade.View):
         bg_sprite.texture = bg_texture
         bg_sprite.scale = self.zoom
         bg_sprite.center_x = (640 / 2) * self.zoom
-        bg_sprite.center_y = self.window.height - (480 / 2) * self.zoom
+        bg_sprite.center_y = self.window.canvas_height - (480 / 2) * self.zoom
         self.bg_sprite_list = arcade.SpriteList()
         self.bg_sprite_list.append(bg_sprite)
 
@@ -140,7 +140,7 @@ class ServerFinderView(arcade.View):
             if self.window.connection_state_msg is not None:
                 sprites = arcade.SpriteList()
                 chat_x = SERVER_LIST_X + 320 * self.zoom
-                chat_y = self.window.height - SERVER_LIST_Y * self.zoom
+                chat_y = self.window.canvas_height - SERVER_LIST_Y * self.zoom
                 line = self.bitmap_text.create_text_sprites(
                     self.window.connection_state_msg,
                     chat_x,
@@ -208,7 +208,7 @@ class ServerFinderView(arcade.View):
         if self._connected:
             # Chat
             chat_x = SERVER_LIST_X + 320 * self.zoom
-            chat_y = self.window.height - SERVER_LIST_Y * self.zoom
+            chat_y = self.window.canvas_height - SERVER_LIST_Y * self.zoom
             chat_line_h = LINE_HEIGHT * self.zoom
             sprites = arcade.SpriteList()
             msg_color = (0x8B, 0x8B, 0x8B)
@@ -245,7 +245,7 @@ class ServerFinderView(arcade.View):
 
             # Players
             players_x = SERVER_LIST_X - 60 * self.zoom
-            players_y = self.window.height - SERVER_LIST_Y * self.zoom
+            players_y = self.window.canvas_height - SERVER_LIST_Y * self.zoom
             players_line_h = LINE_HEIGHT * self.zoom
             sprites = arcade.SpriteList()
             msg_color = (0x8B, 0x8B, 0x8B)
@@ -289,7 +289,7 @@ class ServerFinderView(arcade.View):
         self._cached_server_key = key
 
         base_x = SERVER_LIST_X * self.zoom
-        base_y = self.window.height - SERVER_LIST_Y * self.zoom
+        base_y = self.window.canvas_height - SERVER_LIST_Y * self.zoom
         line_h = LINE_HEIGHT * self.zoom
 
         if self._connecting:

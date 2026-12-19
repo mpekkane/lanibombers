@@ -105,7 +105,7 @@ class GameView(arcade.View):
         self.window.set_update_rate(1 / TARGET_FPS)
         self.window.set_draw_rate(1 / TARGET_FPS)
 
-        self.zoom = min(self.window.width // 640, self.window.height // 480)
+        self.zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
 
         # Create transparent texture for empty transitions
         transparent_image = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
@@ -124,27 +124,27 @@ class GameView(arcade.View):
             state,
             self.transparent_texture,
             self.zoom,
-            self.window.height,
+            self.window.canvas_height,
             self.map_height,
             SPRITES_PATH,
         )
         self.header_renderer = HeaderRenderer(
             self.transparent_texture,
             self.zoom,
-            self.window.height,
+            self.window.canvas_height,
             self.show_stats,
             self.item_hotkeys,
         )
         self.margin_renderer = MarginRenderer(
-            self.zoom, self.window.height, self.client_player_name
+            self.zoom, self.window.canvas_height, self.client_player_name
         )
         if self.spectating:
             font = self.margin_renderer.bitmap_text
             label = "Spectating"
             self.spectator_label = font.create_text_sprites(
                 label,
-                (self.window.width - font.get_text_width(label)) / 2,
-                self.window.height - self.zoom,
+                (self.window.canvas_width - font.get_text_width(label)) / 2,
+                self.window.canvas_height - self.zoom,
             )
 
         # Calculate y offset for UI space at top
@@ -171,8 +171,8 @@ class GameView(arcade.View):
 
         # UI camera (Camera2D so we can offset its position for shake)
         self.ui_camera = arcade.Camera2D(
-            viewport=arcade.LBWH(0, 0, self.window.width, self.window.height),
-            position=(self.window.width / 2, self.window.height / 2),
+            viewport=arcade.LBWH(0, 0, self.window.canvas_width, self.window.canvas_height),
+            position=(self.window.canvas_width / 2, self.window.canvas_height / 2),
         )
 
         # Nuke screen shake & white flash state
@@ -450,8 +450,8 @@ class GameView(arcade.View):
             self._flash_sprite.visible = False
 
         # Draw UI with shake (header without perf graphs, margin)
-        center_x = self.window.width / 2
-        center_y = self.window.height / 2
+        center_x = self.window.canvas_width / 2
+        center_y = self.window.canvas_height / 2
         self.ui_camera.position = (center_x + shake_x, center_y + shake_y)
         self.ui_camera.use()
         self.header_renderer.on_draw(show_stats=not shaking and self.show_stats)
@@ -488,8 +488,8 @@ class GameView(arcade.View):
         self.cool_draw("Round end", arcade.color.WHITE)
 
     def cool_draw(self, text: str, color) -> None:
-        cx = VIEWPORT_WIDTH / 2 * 20
-        cy = VIEWPORT_HEIGHT / 2 * 20
+        cx = self.viewport_pixels_x / 2
+        cy = self.viewport_pixels_y / 2
         # BitmapText draws from top-left; convert center coords to top-left.
         text_w = self.cool_text.get_text_width(text)
         text_h = self.cool_text.get_text_height()

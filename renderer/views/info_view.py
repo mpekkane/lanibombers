@@ -11,8 +11,8 @@ class InfoView(arcade.View):
     def on_show_view(self):
         self.window.background_color = arcade.color.BLACK
         self._slide = 0
-        zoom = min(self.window.width // 640, self.window.height // 480)
-        rect = arcade.XYWH(self.window.width / 2, self.window.height / 2, 640 * zoom, 480 * zoom)
+        zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
+        rect = arcade.XYWH(self.window.canvas_width / 2, self.window.canvas_height / 2, 640 * zoom, 480 * zoom)
         self._textures = [
             arcade.load_texture(os.path.join(_GRAPHICS_PATH, f))
             for f in _SLIDE_FILES

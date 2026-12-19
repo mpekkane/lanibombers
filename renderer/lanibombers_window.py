@@ -40,6 +40,7 @@ from renderer.shop_renderer import ShopView
 from game_engine.shop import Shop
 from game_engine.clock import Clock
 from renderer.player_colorizer import PLAYER_COLORS
+from renderer.canvas import canvas_layout
 import random
 from game_engine.auto_client import ShopAI
 from common.logger import get_logger
@@ -49,6 +50,8 @@ WINDOW_HEIGHT = 960
 WINDOW_TITLE = "lanibombers"
 
 _CLIENT_CFG_PATH = "cfg/client_config.yaml"
+_MOUSE_EVENTS = {"on_mouse_motion", "on_mouse_press", "on_mouse_release",
+                 "on_mouse_drag", "on_mouse_scroll"}
 
 
 def _parse_color(color_str) -> tuple:
@@ -62,7 +65,15 @@ def _parse_color(color_str) -> tuple:
 
 
 class LanibombersWindow(arcade.Window):
-    """Single window for the entire client. Views handle all screens."""
+    """Single window for the entire client. Views handle all screens.
+
+    Views lay themselves out on a canvas of canvas_width x canvas_height pixels.
+    In a window the canvas is the window. In fullscreen it is an off-screen
+    framebuffer at an integer zoom of the design, copied 1:1 to the middle of
+    the screen with black around it.
+    """
+
+    _canvas = None  # off-screen framebuffer, fullscreen only
 
     def __init__(
         self,
@@ -74,7 +85,14 @@ class LanibombersWindow(arcade.Window):
         music_volume: float = 0.5,
         fx_volume: float = 1.0,
     ):
-        super().__init__(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE, vsync=True)
+        player_cfg = ConfigReader(player_config_path or "cfg/player.yaml").config or {}
+        fullscreen = bool(player_cfg.get("fullscreen", False))
+        super().__init__(
+            WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE, vsync=True, fullscreen=fullscreen
+        )
+        self.canvas_width, self.canvas_height = self.width, self.height
+        if fullscreen:
+            self._setup_canvas()
         # FIXME: for debugging multiple processes as once
         self.atlas = arcade.DefaultTextureAtlas(
             size=(4096, 4096),
@@ -129,6 +147,65 @@ class LanibombersWindow(arcade.Window):
             self._auto_running = True
             self.autothread = threading.Thread(target=self._run_auto)
             self.autothread.start()
+
+    # ------------------------------------------------------------------
+    # Fullscreen canvas
+    # ------------------------------------------------------------------
+
+    def _setup_canvas(self) -> None:
+        self.canvas_layout = canvas_layout(*self.get_framebuffer_size())
+        layout = self.canvas_layout
+        self.canvas_width, self.canvas_height = layout.width, layout.height
+        texture = self.ctx.texture(
+            (layout.width, layout.height),
+            components=4,
+            filter=(self.ctx.NEAREST, self.ctx.NEAREST),
+        )
+        self._canvas = self.ctx.framebuffer(color_attachments=[texture])
+        self._canvas_quad = arcade.gl.geometry.quad_2d_fs()
+        self._canvas_rect = arcade.LBWH(0, 0, layout.width, layout.height)
+
+    def clear(self, color=None, color_normalized=None, viewport=None) -> None:
+        """Clear the canvas (the window itself when not in fullscreen)."""
+        if self._canvas is None:
+            super().clear(color=color, color_normalized=color_normalized, viewport=viewport)
+            return
+        if color is None and color_normalized is None:
+            color = self.background_color
+        self._canvas.clear(color=color, color_normalized=color_normalized, viewport=viewport)
+
+    def dispatch_event(self, event_type, *args):
+        if self._canvas is None:
+            return super().dispatch_event(event_type, *args)
+        if event_type == "on_draw":
+            return self._draw_canvas()
+        if event_type in _MOUSE_EVENTS:
+            ratio = self.get_pixel_ratio()
+            x, y = self.canvas_layout.to_canvas(
+                round(args[0] * ratio), round(args[1] * ratio)
+            )
+            args = (x, y) + args[2:]
+        return super().dispatch_event(event_type, *args)
+
+    def _draw_canvas(self):
+        """Let the view draw on the canvas, then copy it to the screen center."""
+        ctx = self.ctx
+        self._canvas.use()
+        if self.default_camera.viewport != self._canvas_rect:
+            self.default_camera.viewport = self._canvas_rect
+        self.default_camera.use()
+        try:
+            return super().dispatch_event("on_draw")
+        finally:
+            ctx.screen.use()
+            ctx.screen.clear(color=arcade.color.BLACK)
+            layout = self.canvas_layout
+            screen_viewport = ctx.screen.viewport
+            ctx.screen.viewport = (layout.left, layout.bottom, layout.width, layout.height)
+            self._canvas.color_attachments[0].use(0)
+            with ctx.enabled_only():  # no blending: copy the pixels as they are
+                self._canvas_quad.render(ctx.utility_textured_quad_program)
+            ctx.screen.viewport = screen_viewport
 
     def render_view(self) -> None:
         """Render the next view on screen"""
