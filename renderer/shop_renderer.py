@@ -18,6 +18,7 @@ from game_engine.entities.player import Player
 from renderer.bitmap_text import BitmapText
 from renderer.panel_builder import PanelBuilder
 from renderer.player_colorizer import PlayerColorizer
+from renderer.health_bar import create_extra_health_sprites
 from game_engine.entities import Pickup
 from game_engine.state_machine import ClientStateAction
 from network_stack.messages.messages import ClientConnectionState
@@ -794,20 +795,12 @@ class ShopView(arcade.View):
             for sprite in money_sprites:
                 self.other_player_info_sprites.append(sprite)
 
-            # Extra HP bar: 1px per 50 HP over base 100, same style as inventory bars
-            extra_hp = max(0, player.health - 100)
-            if extra_hp > 0:
-                bar_h = extra_hp // 50
-                bar_x = (card_x + card_w - 8 + 2.5) * self.zoom
-                bar_bottom_y = card_top + card_h - 4
-                bar = arcade.Sprite()
-                bar.texture = self.white_texture
-                bar.width = 5 * self.zoom
-                bar.height = bar_h * self.zoom
-                bar.center_x = bar_x
-                bar.center_y = self.window.canvas_height - (bar_bottom_y - bar_h / 2) * self.zoom
-                bar.color = player.color
-                self.other_player_info_sprites.append(bar)
+            # Extra HP layers over the health bar (same as in-game cards)
+            self.other_player_info_sprites.extend(
+                create_extra_health_sprites(
+                    player.health, card_x, card_top, self.zoom, self.window.canvas_height
+                )
+            )
 
             # Cursor item icon: 30x30 sprite anchored to right edge of card
             cursor_item = cursor_lookup.get(player.id)
