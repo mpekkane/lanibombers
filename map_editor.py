@@ -33,8 +33,20 @@ from map_editor_chrome import CHROME, OPTION_ICON_SIZE, TOOL_ICON_SIZE, TitleBar
 from map_editor_tools import SELECTIONS, SHAPES, WIDTHS, TileSelection
 
 
-MAPS_DIR = resource_path("assets/maps")
-ROOMS_DIR = resource_path("common/room_templates")
+def map_directory(relative: str) -> Path:
+    if not getattr(sys, "frozen", False):
+        return resource_path(relative)
+
+    executable_dir = Path(sys.executable).resolve().parent
+    for root in (executable_dir, Path.cwd()):
+        directory = root / relative
+        if directory.is_dir():
+            return directory
+    return executable_dir
+
+
+MAPS_DIR = map_directory("assets/maps")
+ROOMS_DIR = map_directory("common/room_templates")
 DIRECTION_ARROWS = {"right": "→", "left": "←", "up": "↑", "down": "↓"}
 TILE_LABELS = {
     "bigpick": "Big pick", "smallpick": "Small pick", "medpack": "Medpack",

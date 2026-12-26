@@ -1,20 +1,31 @@
-.PHONY: clean
+.PHONY: all init complete server-init server client-init client map-editor clean
 
-all: server client
+PYTHON ?= python
+PYINSTALLER = $(PYTHON) -m PyInstaller
+
+all: server client map-editor
 init: server-init client-init
-complete: server-init client-init server client
+complete: init
+	$(MAKE) all
 
 server-init:
-	python -m PyInstaller --onefile --name "test_server" test_server.py
+	$(PYINSTALLER) --onefile --windowed --name server --specpath build/specs \
+		--additional-hooks-dir "$(CURDIR)/pyinstaller_hooks" --add-data "$(CURDIR)/cfg:cfg" \
+		--add-data "$(CURDIR)/assets:assets" --add-data "$(CURDIR)/common/room_templates:common/room_templates" server.py
 
 server:
-	python -m PyInstaller test_server.spec
+	$(PYINSTALLER) server.spec
 
 client-init:
-	python -m PyInstaller --onefile --name "gui_client" gui_client.py
+	$(PYINSTALLER) --onefile --windowed --name gui_client --specpath build/specs \
+		--additional-hooks-dir "$(CURDIR)/pyinstaller_hooks" --add-data "$(CURDIR)/cfg:cfg" \
+		--add-data "$(CURDIR)/assets:assets" gui_client.py
 
 client:
-	python -m PyInstaller gui_client.spec
+	$(PYINSTALLER) gui_client.spec
+
+map-editor:
+	$(PYINSTALLER) map_editor.spec
 
 clean:
 	rm -rf build

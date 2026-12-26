@@ -16,6 +16,7 @@ if "%1"=="server" goto server
 if "%1"=="client-init" goto client_init
 if "%1"=="client-all" goto client_all
 if "%1"=="client" goto client
+if "%1"=="map-editor" goto map_editor
 if "%1"=="clean" goto clean
 
 echo Unknown target: %1
@@ -24,47 +25,53 @@ goto end
 REM ---- Targets ----
 
 :all
-call "%~f0" server
-call "%~f0" client
+call "%~f0" server || exit /b 1
+call "%~f0" client || exit /b 1
+call "%~f0" map-editor || exit /b 1
 goto end
 
 :init
-call "%~f0" server-init
-call "%~f0" client-init
+call "%~f0" server-init || exit /b 1
+call "%~f0" client-init || exit /b 1
 goto end
 
 :complete
-call "%~f0" init
-call "%~f0" all
+call "%~f0" init || exit /b 1
+call "%~f0" all || exit /b 1
 goto end
 
 :server_all
-call "%~f0" server-init
+call "%~f0" server-init || exit /b 1
 goto server
 
 :server_init
 echo === Building server (init) ===
 %PI% --onefile --windowed --name "server" --icon "server.ico" --additional-hooks-dir "pyinstaller_hooks" --add-data "cfg;cfg" --add-data "assets;assets" --add-data "common/room_templates;common/room_templates" server.py
-goto end
+exit /b %errorlevel%
 
 :server
 echo === Building server (spec) ===
 %PI% server.spec
-goto end
+exit /b %errorlevel%
 
 :client_all
-call "%~f0" client-init
+call "%~f0" client-init || exit /b 1
 goto client
 
 :client_init
 echo === Building client (init) ===
 %PI% --onefile --windowed --name "gui_client" --icon "client.ico" --additional-hooks-dir "pyinstaller_hooks" --add-data "cfg;cfg" --add-data "assets;assets" gui_client.py
-goto end
+exit /b %errorlevel%
 
 :client
 echo === Building client (spec) ===
 %PI% gui_client.spec
-goto end
+exit /b %errorlevel%
+
+:map_editor
+echo === Building map editor (spec) ===
+%PI% map_editor.spec
+exit /b %errorlevel%
 
 :clean
 echo === Cleaning build artifacts ===
