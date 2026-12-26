@@ -155,20 +155,8 @@ def _initial_edge(num_players: int, map_data: MapData) -> List[Tuple[int, int]]:
 
 def _initial_true_random(num_players: int, map_data: MapData) -> List[Tuple[int, int]]:
     width = map_data.width
-    height = map_data.height
-
-    init = []
-    for _ in range(num_players):
-        ok = False
-        while not ok:
-            x = random.randint(0, width - 1)
-            y = random.randint(0, height - 1)
-            pos = (x, y)
-            if pos not in init:
-                init.append(pos)
-                ok = True
-
-    return init
+    cells = range(width * map_data.height)
+    return [divmod(index, width) for index in random.sample(cells, min(num_players, len(cells)))]
 
 
 def _poisson_disk_sampling(

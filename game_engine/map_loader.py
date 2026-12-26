@@ -2,6 +2,8 @@
 Map loader for loading game maps from .MNE files.
 """
 
+from __future__ import annotations
+
 import array
 from dataclasses import dataclass, field
 from itertools import chain
@@ -68,14 +70,31 @@ class MapData:
             raise limits.ValueLimitError(f"Map pickup values must be between 0 and {limits.PICKUP_VALUE_MAX}")
 
 
-def load_map(path: str, width: int = 64, height: int = 45) -> MapData:
+MAP_WIDTH = 64
+MAP_HEIGHT = 45
+SIZED_MAP_HEADER = b"LANIBOMBERS MAP 1"
+
+
+def parse_sized_rows(rows: list[bytes]) -> tuple[int, int, list[bytes]]:
+    if len(rows) < 2 or any(not row.isdigit() or len(row) > 3 for row in rows[:2]):
+        raise limits.ValueLimitError("Expected map width and height on separate header lines.")
+    width, height = map(int, rows[:2])
+    if not (1 <= width <= limits.MAP_DIMENSION_MAX and 1 <= height <= limits.MAP_DIMENSION_MAX):
+        raise limits.ValueLimitError(f"Map dimensions must be between 1 and {limits.MAP_DIMENSION_MAX}.")
+    tiles = rows[2:]
+    if len(tiles) != height or any(len(row) != width for row in tiles):
+        raise limits.ValueLimitError(f"Expected {height} rows of {width} tiles.")
+    return width, height, tiles
+
+
+def load_map(path: str, width: int = MAP_WIDTH, height: int = MAP_HEIGHT) -> MapData:
     """
     Load a map file and return MapData with tiles and monsters.
 
     Args:
         path: Path to the .MNE map file
-        width: Map width in tiles (default 64)
-        height: Map height in tiles (default 45)
+        width: Legacy map width in tiles (default 64)
+        height: Legacy map height in tiles (default 45)
 
     Returns:
         MapData containing tile grid and monster list
@@ -84,13 +103,11 @@ def load_map(path: str, width: int = 64, height: int = 45) -> MapData:
     if not map_path.exists() and not map_path.is_absolute():
         map_path = resource_path(path)
 
-    # Read raw bytes from file
-    tilemap = array.array("B")
     with map_path.open("rb") as f:
-        for line in f:
-            line = line.rstrip(b"\r\n")
-            for char in line:
-                tilemap.append(char)
+        rows = [line.rstrip(b"\r\n") for line in f]
+    if rows and rows[0] == SIZED_MAP_HEADER:
+        width, height, rows = parse_sized_rows(rows[1:])
+    tilemap = array.array("B", b"".join(rows))
     return parse_map(tilemap, width, height)
 
 
