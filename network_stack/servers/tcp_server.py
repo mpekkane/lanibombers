@@ -18,7 +18,7 @@ from network_stack.servers.transport_server import (
     OnReceive,
     OnDisconnect,
 )
-from network_stack.messages.messages import Message, encode_message, decode_message
+from network_stack.messages.messages import Message, try_encode_message, decode_message
 from network_stack.shared.types import PeerState
 from common.logger import get_logger
 
@@ -54,7 +54,9 @@ class TCPServerProtocol(TransportServerProtocol, Int32StringReceiver):
         self._on_receive(msg, self._state, self)
 
     def send_message(self, msg: Message) -> None:
-        self.sendString(encode_message(msg))  # type: ignore
+        payload = try_encode_message(msg)
+        if payload is not None:
+            self.sendString(payload)  # type: ignore
 
 
 class TCPServerFactory(Factory):
@@ -215,7 +217,9 @@ class TCPServer(TransportServer):
         """To fulfill the interface, this is TCP 'broadcast'"""
 
         def _do() -> None:
-            payload = encode_message(msg)
+            payload = try_encode_message(msg)
+            if payload is None:
+                return
             for proto in list(self._factory.peers.keys()):
                 if proto is exclude:
                     continue

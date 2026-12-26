@@ -225,7 +225,7 @@ class MovementSystem:
         tile = self.engine.tiles[fy][fx]
         tile.take_damage(self._dig_power(actor))
         if isinstance(actor, Player):
-            self.engine.pending_sounds.append(SoundType.DIG)
+            self.engine.queue_sound(SoundType.DIG)
         if tile.health <= 0:
             actor.state = EntityState.WALK
             self._schedule_move(actor, now)
@@ -314,8 +314,8 @@ class MovementSystem:
             if is_grenade:  # GRN-4
                 self._explode_grenade(actor, tx, ty, now)
                 return "gone"
-            self._collect(actor, pickup)
-            self.engine.pickups[ty][tx] = None
+            if self._collect(actor, pickup):
+                self.engine.pickups[ty][tx] = None
 
         if not is_grenade:  # GRN-4: landmines don't explode for grenades
             for bomb in self.engine.bombs:
@@ -338,14 +338,16 @@ class MovementSystem:
                 return "gone" if actor not in self._actors() else "teleported"
         return "continue"
 
-    def _collect(self, actor: DynamicEntity, pickup) -> None:
+    def _collect(self, actor: DynamicEntity, pickup) -> bool:
         if not isinstance(actor, Player):
-            return  # monsters take the pickup without using it
+            return True  # monsters take the pickup without using it
         if isinstance(pickup, Tool):
-            actor.pickup_tool(pickup)
+            return actor.pickup_tool(pickup)
         elif isinstance(pickup, Treasure):
-            actor.pickup_treasure(pickup)
-            self.engine.pending_sounds.append(SoundType.TREASURE)
+            if not actor.pickup_treasure(pickup):
+                return False
+            self.engine.queue_sound(SoundType.TREASURE)
+        return True
 
     def _teleport(self, actor: DynamicEntity, now: float) -> bool:
         """TEL-1."""

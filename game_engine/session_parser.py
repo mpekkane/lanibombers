@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from game_engine.entities import BombType, ToolType
 from game_engine.spawn_points import SpawnType
 from common.player_constants import BASE_DIGGING_POWER
+from cfg import value_limits as limits
 
 
 class SessionMapType(IntEnum):
@@ -43,6 +44,10 @@ class SessionPlayer:
         base_dig_power: int,
         score: int = 0
     ) -> None:
+        if not 0 <= money <= limits.MONEY_MAX:
+            raise limits.ValueLimitError(f"Starting money must be between 0 and {limits.MONEY_MAX}")
+        if not 0 <= base_dig_power <= limits.DIG_POWER_MAX:
+            raise limits.ValueLimitError(f"Base digging power must be between 0 and {limits.DIG_POWER_MAX}")
         self.id: UUID = uuid4()
         self.name = name
         self.color = color
@@ -52,7 +57,7 @@ class SessionPlayer:
         self.inventory: List[Tuple[BombType, int]] = []
         self.tools: Dict[ToolType, int] = {}
         self.dig_power = base_dig_power
-        self.max_health = 100
+        self.max_health = min(100, limits.HEALTH_MAX)
         self.score = score
 
     def to_player(self) -> Player:
@@ -84,6 +89,8 @@ class SessionMap:
         max_rooms: int = 5,
         room_chance: float = 0.1,
     ) -> None:
+        if not limits.map_dimensions_fit(width, height):
+            raise limits.ValueLimitError(f"Map dimensions must be between 0 and {limits.MAP_DIMENSION_MAX}")
         self.type = maptype
         self.map_path = map_path
         self.width = width
@@ -118,6 +125,12 @@ class Session:
         market_increment: int = 1,
         market_parameters: MarketParameters = MarketParameters(),
     ) -> None:
+        if len(maps) > limits.ROUNDS_MAX:
+            raise limits.ValueLimitError(f"A session cannot exceed {limits.ROUNDS_MAX} rounds")
+        if not 0 <= starting_money <= limits.MONEY_MAX:
+            raise limits.ValueLimitError(f"Starting money must be between 0 and {limits.MONEY_MAX}")
+        if not 0 <= base_dig_power <= limits.DIG_POWER_MAX:
+            raise limits.ValueLimitError(f"Base digging power must be between 0 and {limits.DIG_POWER_MAX}")
         self.valid = True
         self.starting_money = starting_money
         self.floating_market = floating_market
@@ -154,7 +167,7 @@ class Session:
     @staticmethod
     def get_dummy() -> Session:
         session = Session(
-            0, MarketType.STATIC, 0, 0, SpawnType.EDGES, [], 60, 0, BASE_DIGGING_POWER
+            0, MarketType.STATIC, 0, 0, SpawnType.EDGES, [], 60, 0, 0
         )
         session.valid = False
         return session
@@ -244,7 +257,7 @@ class Session:
         else:
             maps.append(SessionMap(SessionMapType.RANDOM))
         session = Session(
-            starting_money=500,
+            starting_money=min(500, limits.MONEY_MAX),
             floating_market=MarketType.STATIC,
             damage_multiplier=1.0,
             speed_multiplier=1.0,
@@ -252,6 +265,6 @@ class Session:
             maps=maps,
             round_time=60,
             money_inject=0,
-            base_dig_power=BASE_DIGGING_POWER,
+            base_dig_power=min(BASE_DIGGING_POWER, limits.DIG_POWER_MAX),
         )
         return session

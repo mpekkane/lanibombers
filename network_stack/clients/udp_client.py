@@ -12,7 +12,7 @@ from twisted.internet.protocol import DatagramProtocol
 from twisted.python.failure import Failure
 from twisted.internet import error
 
-from network_stack.messages.messages import Message, encode_message, decode_message
+from network_stack.messages.messages import Message, try_encode_message, decode_message
 from network_stack.shared.alias import OnMessage, OnConnect, OnDisconnect
 from network_stack.clients.transport_client import TransportClient
 from common.logger import get_logger
@@ -56,7 +56,12 @@ class _UDPClientWire(DatagramProtocol):
             self._on_disconnect("udp stopped")  # type: ignore[arg-type]
 
     def send_message(self, msg: Message) -> None:
-        self.transport.write(encode_message(msg))
+        payload = try_encode_message(msg)
+        if payload is not None:
+            try:
+                self.transport.write(payload)
+            except error.MessageLengthError as exc:
+                self.log.warning("Dropped UDP message (%d bytes): %s", len(payload), exc)
 
 
 class UDPClient(TransportClient):

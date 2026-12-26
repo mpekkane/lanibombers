@@ -9,12 +9,12 @@ from typing import Dict, Optional, Tuple
 import threading
 from twisted.internet import reactor
 from twisted.internet.protocol import DatagramProtocol
-from twisted.internet.error import ConnectionDone
+from twisted.internet.error import ConnectionDone, MessageLengthError
 from twisted.python.failure import Failure
 
 from network_stack.messages.messages import (
     Message,
-    encode_message,
+    try_encode_message,
     decode_message,
     Discover,
     Announce,
@@ -162,7 +162,7 @@ class UDPServer(TransportServer):
         if isinstance(msg, Discover):
             # reply unicast to sender addr
             reply = Announce(name="BomberLAN", port=self.port)
-            self._wire.transport.write(encode_message(reply), addr)
+            self._send_to_addr(addr, reply)
             return
 
         peer = self._get_peer(addr)
@@ -171,18 +171,28 @@ class UDPServer(TransportServer):
 
     def _send_to_addr(self, addr: Addr, msg: Message) -> None:
         """Send datagram"""
-        payload = encode_message(msg)
-        # DatagramProtocol transport is stored on wire
-        self._wire.transport.write(payload, addr)
+        payload = try_encode_message(msg)
+        if payload is not None:
+            self._write(payload, addr)
+
+    def _write(self, payload: bytes, addr: Addr) -> bool:
+        try:
+            self._wire.transport.write(payload, addr)
+        except MessageLengthError as exc:
+            self.log.warning("Dropped UDP message (%d bytes): %s", len(payload), exc)
+            return False
+        return True
 
     def broadcast(
         self, msg: Message, exclude: Optional[TransportServerProtocol] = None
     ) -> None:
         def _send() -> None:
-            payload = encode_message(msg)
+            payload = try_encode_message(msg)
+            if payload is None:
+                return
             for peer in self._state_by_peer:
-                if peer is not exclude:
-                    self._wire.transport.write(payload, peer.addr)
+                if peer is not exclude and not self._write(payload, peer.addr):
+                    return
 
         if reactor.running:
             reactor.callFromThread(_send)

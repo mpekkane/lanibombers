@@ -13,6 +13,7 @@ from dataclasses import asdict
 import yaml
 
 from common.config_reader import resource_path
+from cfg.value_limits import ValueLimitError
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
 from game_engine.shop_pricing import (
     MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
@@ -2174,7 +2175,11 @@ class TkBomberServer(BomberServerBase):
                 messagebox.showerror("Session apply failed", str(exc), parent=self.root)
             return False
 
-        new_session = Session.parse_session(str(self.runtime_session_path))
+        try:
+            new_session = Session.parse_session(str(self.runtime_session_path))
+        except ValueLimitError as exc:
+            self.log(f"Ignored session configuration: {exc}")
+            return False
 
         if not new_session.valid:
             if self.root is not None:

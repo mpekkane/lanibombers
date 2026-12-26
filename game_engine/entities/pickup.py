@@ -4,6 +4,7 @@ from enum import IntEnum
 import struct
 
 from game_engine.entities.game_object import GameObject
+from cfg import value_limits as limits
 
 
 class PickupType(IntEnum):
@@ -25,8 +26,8 @@ class Pickup(GameObject):
     def to_bytes(self) -> bytes:
         pickup_type = PickupType.NONE if self.pickup_type is None else self.pickup_type
         pickup_type = PickupType(pickup_type)
-        if not 0 <= self.value <= 127:
-            raise ValueError("Pickup value must be (0..127)")
+        if not 0 <= self.value <= limits.PICKUP_VALUE_MAX:
+            raise ValueError(f"Pickup value must be between 0 and {limits.PICKUP_VALUE_MAX}")
         return self._byte_format.pack(
             self.x, self.y, self.visual_id, (int(pickup_type) << 7) | self.value
         )

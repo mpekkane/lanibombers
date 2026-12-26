@@ -20,7 +20,7 @@ from network_stack.clients.transport_client import (
 from network_stack.shared.alias import OnMessage, OnConnect, OnDisconnect
 from network_stack.messages.messages import (
     Message,
-    encode_message,
+    try_encode_message,
     decode_message,
 )
 from common.logger import get_logger
@@ -72,7 +72,9 @@ class TCPClientProtocol(TransportClientProtocol):
             self.log.exception("TCPClientProtocol: on_message callback failed")
 
     def send_message(self, msg: Message) -> None:
-        self.sendString(encode_message(msg))  # type: ignore
+        payload = try_encode_message(msg)
+        if payload is not None:
+            self.sendString(payload)  # type: ignore
 
 
 class TCPClientFactory(protocol.ClientFactory):

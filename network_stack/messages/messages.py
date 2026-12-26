@@ -19,6 +19,7 @@ from game_engine.shop import Shop
 from game_engine.shop_pricing import MarketType
 from game_engine.session_parser import SessionPlayer
 from common.item_dictionary import ItemType
+from common.logger import get_logger
 from network_stack.encoding import encode, decode
 from uuid import UUID
 from enum import IntEnum
@@ -76,6 +77,14 @@ def encode_message(msg: Message) -> bytes:
     if not (0 <= t <= 255):
         raise ValueError(f"TYPE must be 0..255, got {t}")
     return bytes([t]) + stamp + msg.to_bytes()
+
+
+def try_encode_message(msg: Message) -> bytes | None:
+    try:
+        return encode_message(msg)
+    except (ValueError, OverflowError, struct.error) as exc:
+        get_logger().warning("Dropped %s message: %s", type(msg).__name__, exc)
+        return None
 
 
 def decode_message(frame: bytes) -> Message:

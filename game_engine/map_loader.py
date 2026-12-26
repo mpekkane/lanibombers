@@ -4,9 +4,11 @@ Map loader for loading game maps from .MNE files.
 
 import array
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import List
 
+from cfg import value_limits as limits
 from common.config_reader import resource_path
 from common.tile_dictionary import (
     EMPTY_TILE_ID,
@@ -30,6 +32,7 @@ from common.tile_dictionary import (
 )
 from game_engine.entities import (
     DynamicEntity,
+    Pickup,
     Direction,
     EntityType,
     Tile,
@@ -52,6 +55,17 @@ class MapData:
     monsters: List[DynamicEntity] = field(default_factory=list)
     treasures: List[Treasure] = field(default_factory=list)
     tools: List[Tool] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not limits.map_dimensions_fit(self.width, self.height):
+            raise limits.ValueLimitError(f"Map dimensions must be between 0 and {limits.MAP_DIMENSION_MAX}")
+        if len(self.monsters) * DynamicEntity.byte_size > limits.SECTION_BYTES_MAX:
+            raise limits.ValueLimitError("Map monster list exceeds the network payload limit")
+        if (len(self.treasures) + len(self.tools)) * Pickup.byte_size > limits.SECTION_BYTES_MAX:
+            raise limits.ValueLimitError("Map pickup list exceeds the network payload limit")
+        if any(not 0 <= pickup.value <= limits.PICKUP_VALUE_MAX
+               for pickup in chain(self.treasures, self.tools)):
+            raise limits.ValueLimitError(f"Map pickup values must be between 0 and {limits.PICKUP_VALUE_MAX}")
 
 
 def load_map(path: str, width: int = 64, height: int = 45) -> MapData:

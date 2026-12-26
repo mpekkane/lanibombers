@@ -11,7 +11,21 @@ from dataclasses import dataclass, field
 from game_engine.utils import xy_to_tile
 from common.logger import get_logger
 from common.player_constants import BASE_DIGGING_POWER
+from cfg import value_limits as limits
 import struct
+
+
+def add_bomb_to_inventory(inventory: List[Tuple[BombType, int]], bomb_type: BombType) -> bool:
+    for i, (kind, count) in enumerate(inventory):
+        if kind == bomb_type:
+            if count >= limits.BOMB_COUNT_MAX:
+                return False
+            inventory[i] = (kind, count + 1)
+            return True
+    if len(inventory) >= limits.INVENTORY_ENTRIES_MAX:
+        return False
+    inventory.append((bomb_type, 1))
+    return True
 
 
 @dataclass
@@ -27,16 +41,17 @@ class Player(DynamicEntity):
 
     def to_bytes(self) -> bytes:
         name = self.name.encode("utf-8")
-        if len(self.name) > 20 or len(name) > 40:
-            raise ValueError("Player name must fit in 20 characters and 40 UTF-8 bytes")
-        for label, value, bits in (
-            ("money", self.money, 14), ("dig power", self.dig_power, 7),
-            ("selected inventory index", self.selected, 5),
+        if len(self.name) > limits.PLAYER_NAME_CHARS_MAX or len(name) > limits.PLAYER_NAME_BYTES_MAX:
+            raise ValueError("Player name exceeds its character or UTF-8 byte limit")
+        for label, value, maximum in (
+            ("money", self.money, limits.MONEY_MAX),
+            ("dig power", self.dig_power, limits.DIG_POWER_MAX),
+            ("selected inventory index", self.selected, limits.SELECTED_MAX),
         ):
-            if not 0 <= value < 1 << bits:
-                raise ValueError(f"Player {label} must fit in {bits} bits")
-        if len(self.inventory) > 32:
-            raise ValueError("Player inventory cannot exceed 32 entries")
+            if not 0 <= value <= maximum:
+                raise ValueError(f"Player {label} must be between 0 and {maximum}")
+        if len(self.inventory) > limits.INVENTORY_ENTRIES_MAX:
+            raise ValueError(f"Player inventory cannot exceed {limits.INVENTORY_ENTRIES_MAX} entries")
         stats = (self.money | self.dig_power << 14 | self.selected << 21
                  | int(BombType(self.selected_type)) << 26)
         inventory = bytearray()
@@ -44,8 +59,8 @@ class Player(DynamicEntity):
             inventory.extend(bytes((int(BombType(bomb_type)), count)))
         tools = bytearray()
         for tool_type, count in self.tools.items():
-            if not 0 <= count < 32:
-                raise ValueError("Tool count must fit in 5 bits")
+            if not 0 <= count <= limits.TOOL_COUNT_MAX:
+                raise ValueError(f"Tool count must be between 0 and {limits.TOOL_COUNT_MAX}")
             tools.append(int(ToolType(tool_type)) << 5 | count)
         header = self._player_format.pack(
             self.sprite_id, *self.color, stats, len(name), len(self.inventory), len(tools)
@@ -60,12 +75,13 @@ class Player(DynamicEntity):
         sprite, r, g, b, stats, name_size, inventory_size, tools_size = (
             Player._player_format.unpack(buffer[base_size:start])
         )
-        if inventory_size > 32 or name_size > 40 or tools_size > len(ToolType):
+        if (inventory_size > limits.INVENTORY_ENTRIES_MAX
+                or name_size > limits.PLAYER_NAME_BYTES_MAX or tools_size > len(ToolType)):
             raise ValueError("Invalid player record counts")
         if len(buffer) != start + name_size + inventory_size * 2 + tools_size:
             raise ValueError("Invalid player record size")
         name = buffer[start:start + name_size].decode("utf-8")
-        if len(name) > 20 or stats >> 31:
+        if len(name) > limits.PLAYER_NAME_CHARS_MAX or stats >> 31:
             raise ValueError("Invalid player name or reserved stats bits")
         start += name_size
         inventory = []
@@ -123,7 +139,7 @@ class Player(DynamicEntity):
             if count <= 0:
                 del self.inventory[i]
 
-                if self.selected < i:
+                if self.selected > i:
                     self.selected -= 1
 
                 # Adjust selected index if it's now out of bounds
@@ -131,10 +147,11 @@ class Player(DynamicEntity):
                     self.set_selected(len(self.inventory) - 1)
 
     def update_selected(self, change: int) -> None:
-        self.selected += change
-        self.set_selected_bomb_type()
+        self.set_selected(self.selected + change)
 
     def set_selected(self, val: int) -> None:
+        if not 0 <= val < min(len(self.inventory), limits.SELECTED_MAX + 1):
+            return
         self.selected = val
         self.set_selected_bomb_type()
 
@@ -169,37 +186,45 @@ class Player(DynamicEntity):
         # GameEngine.process_inputs.
         return bomb
 
-    def pickup_tool(self, tool: Tool) -> None:
+    def pickup_tool(self, tool: Tool) -> bool:
+        count = self.tools.get(tool.tool_type, 0)
         log = get_logger()
-        if tool.tool_type not in self.tools:
-            self.tools[tool.tool_type] = 1
-        else:
-            self.tools[tool.tool_type] += 1
+        if count >= limits.TOOL_COUNT_MAX or self.dig_power + tool.dig_power > limits.DIG_POWER_MAX:
+            log.warning("Skipped %s pickup for %s: tool count or digging power limit", tool.tool_type.name, self.name)
+            return False
+        if tool.tool_type == ToolType.CRATE and len(self.inventory) >= limits.INVENTORY_ENTRIES_MAX:
+            log.warning("Skipped crate pickup for %s: inventory is full", self.name)
+            return False
+
+        self.tools[tool.tool_type] = count + 1
 
         # update dig power
         self.dig_power += tool.dig_power
 
         # heal with medpack
         if tool.tool_type == ToolType.MEDPACK:
-            self.health = max(100, self.health)
+            self.health = max(min(100, limits.HEALTH_MAX), self.health)
 
         # random weapons from a crate
         if tool.tool_type == ToolType.CRATE:
             got_type = random.choice(BOMB_TYPES)
-            got_amount = random.randint(0, 10)
+            got_amount = random.randint(0, min(10, limits.BOMB_COUNT_MAX))
             self.inventory.append((got_type, got_amount))
             log.info(f"Picked up {got_amount} {got_type}")
 
         log.info(f"Picked up {tool.tool_type}")
         log.info(f"Tools: {self.tools}")
         log.info(f"Health: {self.health}")
+        return True
 
-    def pickup_treasure(self, treasure: Treasure) -> None:
-        self.add_money(treasure.value)
+    def pickup_treasure(self, treasure: Treasure) -> bool:
+        if not self.add_money(treasure.value):
+            return False
 
         log = get_logger()
         log.info(f"Picked up {treasure.treasure_type}")
         log.info(f"Money: {self.money}")
+        return True
 
     def get_dig_power(self) -> int:
         return self.dig_power

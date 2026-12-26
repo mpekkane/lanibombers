@@ -12,6 +12,7 @@ from typing import Optional, Any
 import yaml
 
 from common.config_reader import resource_path
+from cfg.value_limits import ValueLimitError
 from network_stack.shared.web_utils import get_local_ip
 from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
 from game_engine.shop_pricing import (
@@ -939,7 +940,11 @@ class QtBomberServer(BomberServerBase):
             QMessageBox.critical(self.win, "Session apply failed", str(exc))
             return False
 
-        new_session = Session.parse_session(str(self.runtime_session_path))
+        try:
+            new_session = Session.parse_session(str(self.runtime_session_path))
+        except ValueLimitError as exc:
+            self.log(f"Ignored session configuration: {exc}")
+            return False
         if not new_session.valid:
             QMessageBox.critical(
                 self.win,

@@ -1,6 +1,8 @@
 from itertools import groupby
 import numpy as np
 
+from cfg import value_limits as limits
+
 
 def encode(input: np.ndarray, big: bool = False):
     return _RLE_encode(input, big).tobytes()
@@ -20,17 +22,18 @@ def _RLE_encode(input: np.ndarray, big: bool):
         input = input.flatten()
     output = []
 
-    if big:
-        dtype = np.uint16
-    else:
-        dtype = np.uint8
+    dtype = np.uint16 if big else np.uint8
+    maximum = limits.UINT16_MAX if big else limits.BYTE_MAX
 
     for char, group in groupby(input):
-        count = len(list(group))
-        output.append(dtype(char))
-        output.append(dtype(count))
+        if not 0 <= char <= maximum:
+            raise ValueError(f"RLE value must be between 0 and {maximum}")
+        count = sum(1 for _ in group)
+        if count > maximum:
+            raise ValueError(f"RLE run length cannot exceed {maximum}")
+        output.extend((char, count))
 
-    return np.array(output)
+    return np.array(output, dtype=dtype)
 
 
 def _RLE_decode(input: np.ndarray):

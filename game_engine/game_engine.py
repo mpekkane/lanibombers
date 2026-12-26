@@ -15,7 +15,9 @@ from itertools import chain
 import random
 from enum import Enum
 from copy import deepcopy
+from threading import Lock
 from uuid import UUID
+from cfg import value_limits as limits
 from game_engine.agent_state import Action
 from game_engine.clock import Clock
 from game_engine.entities.tile import Tile, TileType
@@ -37,7 +39,7 @@ from common.tile_dictionary import (
     EMPTY_TILE_ID,
     SECURITY_DOOR_ID,
 )
-from game_engine.entities.player import Player
+from game_engine.entities.player import Player, add_bomb_to_inventory
 from game_engine.entities.pickup import Pickup
 from game_engine.entities.bomb import Bomb, BombType, BombState
 from common.bomb_dictionary import (
@@ -132,6 +134,8 @@ class GameEngine:
         max_round_time: int = -1,
         lighting_fx: Optional[LightingEffects] = None,
     ):
+        if not limits.map_dimensions_fit(width, height):
+            raise limits.ValueLimitError(f"Map dimensions must be between 0 and {limits.MAP_DIMENSION_MAX}")
         self.running = True
         self.width = width
         self.height = height
@@ -163,6 +167,7 @@ class GameEngine:
         self.starting_poses: List[Tuple[int, int]]
         self.prev_time = -1
         self.pending_sounds: List[int] = []
+        self._sound_lock = Lock()
         self.teleports: List[Tuple[int, int]] = []
         self.switch_state = SwitchState.OFF
         self.security_doors: List[Tuple[int, int, Tile]] = []
@@ -293,6 +298,9 @@ class GameEngine:
                     )
                     if occupied:
                         continue
+                    if not self._has_bomb_capacity():
+                        self.log.warning("Skipped bomb placement: active bomb limit")
+                        continue
                     # 3. Commit: decrement inventory and place.
                     bt, count = cmd.entity.inventory[inv_index]
                     cmd.entity.inventory[inv_index] = (bt, count - 1)
@@ -333,9 +341,11 @@ class GameEngine:
         self.event_resolver.stop()
         self.event_resolver.clear()
 
-    def create_player(self, session_player: SessionPlayer) -> None:
-        assert session_player.name not in self.players, "Name already in use"
+    def create_player(self, session_player: SessionPlayer) -> bool:
         num_players = len(self.players)
+        if num_players >= limits.PLAYERS_MAX or num_players >= len(self.starting_poses):
+            self.log.warning("Skipped spawning %s: no available player slot", session_player.name)
+            return False
         start_pose = self.starting_poses[num_players]
         player = Player(
             id=session_player.id,
@@ -374,11 +384,15 @@ class GameEngine:
         for player in players:
             self._create_player(player)
 
-    def _create_player(self, player: Player) -> None:
+    def _create_player(self, player: Player) -> bool:
         """Create players"""
+        if len(self.players) >= limits.PLAYERS_MAX:
+            self.log.warning("Skipped spawning %s: the player limit was reached", player.name)
+            return False
         self.players.append(player)
         idx = len(self.players) - 1
         self.player_map[player.name] = idx
+        return True
 
     def get_player_by_name(self, name: str) -> Optional[Player]:
         idx = self.player_map.get(name)
@@ -406,8 +420,23 @@ class GameEngine:
             return True
         return False
 
-    def plant_bomb(self, bomb: Bomb) -> None:
+    def _has_bomb_capacity(self) -> bool:
+        count = len(self.bombs) + len(self.pending_bombs)
+        return count < limits.SECTION_BYTES_MAX // Bomb.byte_size
+
+    def queue_sound(self, sound: SoundType) -> bool:
+        with self._sound_lock:
+            if len(self.pending_sounds) >= limits.SECTION_BYTES_MAX:
+                self.log.warning("Dropped %s sound: sound queue limit", sound.name)
+                return False
+            self.pending_sounds.append(sound)
+            return True
+
+    def plant_bomb(self, bomb: Bomb) -> bool:
         """Plant a bomb in the game and schedule its explosion event."""
+        if not self._has_bomb_capacity():
+            self.log.warning("Skipped bomb placement: active bomb limit")
+            return False
         self.bombs.append(bomb)
 
         if bomb.bomb_type.is_timed():
@@ -453,6 +482,7 @@ class GameEngine:
         # send renderstate
         if self.state_callback:
             self.state_callback(self.get_render_state(bomb.placed_at))
+        return True
 
     def _place_through_teleport(self, bomb: Bomb) -> bool:
         """BMB-1, TEL-3: a bomb placed on a teleport appears next to another one.
@@ -476,11 +506,8 @@ class GameEngine:
         for player in self.players:
             if player.id != bomb.owner_id:
                 continue
-            for i, (bomb_type, count) in enumerate(player.inventory):
-                if bomb_type == bomb.bomb_type:
-                    player.inventory[i] = (bomb_type, count + 1)
-                    return
-            player.inventory.append((bomb.bomb_type, 1))
+            if not add_bomb_to_inventory(player.inventory, bomb.bomb_type):
+                self.log.warning("Skipped bomb refund for %s: bomb inventory limit", player.name)
             return
 
     def detonate_remotes(self, player: Player) -> None:
@@ -555,7 +582,7 @@ class GameEngine:
 
     def _player_death(self, player: Player, killer: UUID = None):
         self.player_death_times.append((player.id, player.name, Clock.now()))
-        self.pending_sounds.append(SoundType.DIE)
+        self.queue_sound(SoundType.DIE)
         self.event_resolver.cancel_object_events(player.id)
         self.movement.forget(player)
 
@@ -618,8 +645,8 @@ class GameEngine:
             # and so any immediate-fire bomb types schedule their explosion
             # from now rather than from the input time.
             target.placed_at = event.trigger_at
-            if self._place_through_teleport(target):
-                self.plant_bomb(target)
+            if self._place_through_teleport(target) and not self.plant_bomb(target):
+                self._refund_bomb(target)
         elif isinstance(target, InputCommand) and event.event_type == "command":
             self.movement.handle_command(target, event.trigger_at)
         elif isinstance(target, DynamicEntity) and event.event_type in MOVEMENT_EVENT_TYPES:
@@ -767,11 +794,11 @@ class GameEngine:
         if target.bomb_type == BombType.C4_TILE:
             pass  # No sound for C4 tile chain explosions
         elif target.bomb_type == BombType.SMALL_BOMB:
-            self.pending_sounds.append(SoundType.SMALL_EXPLOSION)
+            self.queue_sound(SoundType.SMALL_EXPLOSION)
         elif target.explosion_type == ExplosionType.SMALL:
-            self.pending_sounds.append(SoundType.SMALL_EXPLOSION)
+            self.queue_sound(SoundType.SMALL_EXPLOSION)
         else:
-            self.pending_sounds.append(SoundType.EXPLOSION)
+            self.queue_sound(SoundType.EXPLOSION)
 
         # Remove bomb from list
         if target in self.bombs:
@@ -805,7 +832,7 @@ class GameEngine:
                     tile = self.get_tile(x, y)
                     if tile and tile.tile_type == TileType.EMPTY:
                         self.set_tile(x, y, Tile.create_c4())
-        self.pending_sounds.append(SoundType.URETHANE)
+        self.queue_sound(SoundType.URETHANE)
 
         # Remove bomb from list
         if bomb in self.bombs:
@@ -828,7 +855,7 @@ class GameEngine:
                     if tile and tile.tile_type == TileType.EMPTY:
                         self.set_tile(x, y, Tile.create_urethane())
 
-        self.pending_sounds.append(SoundType.URETHANE)
+        self.queue_sound(SoundType.URETHANE)
 
         # Remove bomb from list
         if bomb in self.bombs:
@@ -841,7 +868,7 @@ class GameEngine:
             self.set_tile(bomb.x, bomb.y, Tile.create_bioslime())
             self._schedule_bioslime_tick(bomb.placed_at)
 
-        self.pending_sounds.append(
+        self.queue_sound(
             SoundType.URETHANE
         )  # FIXME: Use urethane sound for now
 
@@ -917,7 +944,7 @@ class GameEngine:
         if tile and tile.tile_type == TileType.EMPTY:
             self.set_tile(bomb.x, bomb.y, Tile.create_concrete())
 
-        self.pending_sounds.append(
+        self.queue_sound(
             SoundType.URETHANE
         )  # FIXME: Use urethane sound for now
 
@@ -963,7 +990,7 @@ class GameEngine:
         # Damage players, monsters, and pickups
         self._damage_entities_in_area(final_mask * cfg["damage"], bomb.owner_id)
 
-        self.pending_sounds.append(SoundType.EXPLOSION)
+        self.queue_sound(SoundType.EXPLOSION)
 
         # Remove bomb from list
         if bomb in self.bombs:
@@ -1030,7 +1057,7 @@ class GameEngine:
             self.teleports.append((bomb.x, bomb.y))
             self.movement.on_teleport_created(bomb.x, bomb.y, now)
 
-        self.pending_sounds.append(
+        self.queue_sound(
             SoundType.URETHANE
         )  # FIXME: Use urethane sound for now
 
@@ -1040,6 +1067,12 @@ class GameEngine:
 
     def _resolve_grenade(self, bomb: Bomb, now: float = 0.0) -> None:
         """Resolve GRENADE - create a grenade projectile entity."""
+        if (len(self.monsters) + 1) * DynamicEntity.byte_size > limits.SECTION_BYTES_MAX:
+            self.log.warning("Skipped grenade launch: active monster and projectile limit")
+            if bomb in self.bombs:
+                self.bombs.remove(bomb)
+            self._refund_bomb(bomb)
+            return
         cfg = GRENADE_CONFIG
         direction = bomb.direction if bomb.direction is not None else Direction.DOWN
 
@@ -1119,7 +1152,7 @@ class GameEngine:
         # Damage players, monsters, and pickups
         self._damage_entities_in_area(fill_mask * cfg["damage"], bomb.owner_id)
 
-        self.pending_sounds.append(SoundType.EXPLOSION)
+        self.queue_sound(SoundType.EXPLOSION)
 
         # Remove bomb from list
         if bomb in self.bombs:
@@ -1192,7 +1225,7 @@ class GameEngine:
             )
             self.event_resolver.schedule_event(explosion_event)
 
-        self.pending_sounds.append(SoundType.EXPLOSION)
+        self.queue_sound(SoundType.EXPLOSION)
 
         # Remove bomb from list
         if bomb in self.bombs:
@@ -1216,7 +1249,7 @@ class GameEngine:
                         # Show explosion visual on the tile
                         self.explosions[y, x] = 1
 
-        self.pending_sounds.append(SoundType.EXPLOSION)
+        self.queue_sound(SoundType.EXPLOSION)
 
         # Remove bomb from list
         if bomb in self.bombs:
@@ -1227,6 +1260,9 @@ class GameEngine:
         Spawn the next grasshopper hop bomb after an explosion.
         Configuration is loaded from GRASSHOPPER_CONFIG in bomb_dictionary.py.
         """
+        if not self._has_bomb_capacity():
+            self.log.warning("Skipped grasshopper hop: active bomb limit")
+            return
         cfg = GRASSHOPPER_CONFIG
 
         # Count this explosion
@@ -1351,7 +1387,7 @@ class GameEngine:
                         if agent.entity_type.is_player():
                             self._player_death(cast(Player, agent))
                         else:
-                            self.pending_sounds.append(SoundType.DIE)
+                            self.queue_sound(SoundType.DIE)
                             self._monster_death(agent, other.id)
                         break
 
@@ -1405,8 +1441,9 @@ class GameEngine:
         for monster, render_monster in zip(self.monsters, render_monsters):
             self._interpolate_entity_position(monster, render_monster, now)
 
-        sounds = self.pending_sounds.copy()
-        self.pending_sounds.clear()
+        with self._sound_lock:
+            sounds = self.pending_sounds.copy()
+            self.pending_sounds.clear()
 
         for bomb in self.bombs:
             bomb.fuse_pct = bomb.get_fuse_percentage(now)

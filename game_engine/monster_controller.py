@@ -89,7 +89,7 @@ class MonsterController:
                 self.ai.state != self.ai_previous_state
                 and self.ai.state == MonsterState.HUNTING
             ):
-                self.engine.pending_sounds.append(SoundType.MONSTER)
+                self.engine.queue_sound(SoundType.MONSTER)
             self.ai_previous_state = self.ai.state
             if action is not None:
                 self._execute_action(action)
