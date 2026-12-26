@@ -20,10 +20,13 @@ from typing import List
 
 from renderer.bitmap_text import BitmapText
 from renderer.tile_renderer import TileRenderer
+from cfg.value_limits import ValueLimitError
+from common.logger import get_logger
+from common.player_constants import DEFAULT_DEATH_PENALTY
 from game_engine.map_loader import load_map
 from game_engine.random_map_generator import RandomMapGenerator
 from game_engine.render_state import RenderState
-from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType
+from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, parse_death_penalty
 from game_engine.shop_pricing import (
     MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
 )
@@ -39,6 +42,8 @@ MAPS_PATH = os.path.join(os.path.dirname(__file__), "assets", "maps")
 WINDOW_WIDTH = 1708
 WINDOW_HEIGHT = 960
 WINDOW_TITLE = "Session Setup"
+DEATH_PENALTY_LABEL = "Death penalty"
+MONEY_KEPT_LABEL = "Money kept on death"
 
 DEFAULT_RANDOM_PARAMS = {
     "width": 64,
@@ -114,6 +119,8 @@ class SessionSetup(arcade.Window):
         self.combo_weights = dict.fromkeys(COMBO_WEIGHT_LABELS, 1.0)
         self.round_time = 60
         self.money_inject = 500
+        self.death_penalty_enabled = True
+        self.death_penalty = DEFAULT_DEATH_PENALTY
 
         # Load saved config if it exists
         self._load_config()
@@ -329,7 +336,25 @@ class SessionSetup(arcade.Window):
                 min_value=0,
                 max_value=100000000,
             ),
+            MenuField(
+                name=DEATH_PENALTY_LABEL,
+                field_type=FieldType.OPTION,
+                value=self.death_penalty_enabled,
+                options=[False, True],
+                option_names=["Off", "On"],
+                selected_option_index=int(self.death_penalty_enabled),
+            ),
         ]
+        if self.death_penalty_enabled:
+            self.fixed_fields.append(MenuField(
+                name=MONEY_KEPT_LABEL,
+                field_type=FieldType.NUMERIC,
+                value=self.death_penalty,
+                step=0.05,
+                min_value=0,
+                max_value=1,
+                indent=True,
+            ))
 
         fields = MARKET_FIELDS.get(self.floating_market, {})
         for index, (key, label) in enumerate(fields.items(), start=2):
@@ -436,7 +461,9 @@ class SessionSetup(arcade.Window):
         if menu_field.field_type == FieldType.NUMERIC:
             val = menu_field.value
             # Multiplier fields: display as percentage
-            if menu_field.name in ("Damage Multiplier", "Speed Multiplier"):
+            if menu_field.name == MONEY_KEPT_LABEL:
+                text = f"{val:g}"
+            elif menu_field.name in ("Damage Multiplier", "Speed Multiplier"):
                 text = f"{int(round(val * 100))}%"
             elif menu_field.market_key and isinstance(val, float):
                 text = f"{val:.4f}".rstrip("0").rstrip(".")
@@ -845,6 +872,11 @@ class SessionSetup(arcade.Window):
             self.round_time = changed_field.value
         elif name == "Money after each round":
             self.money_inject = int(changed_field.value)
+        elif name == DEATH_PENALTY_LABEL:
+            self.death_penalty_enabled = changed_field.value
+            self._rebuild_fields()
+        elif name == MONEY_KEPT_LABEL:
+            self.death_penalty = changed_field.value
         else:
             for key, label in COMBO_WEIGHT_LABELS.items():
                 if name == label:
@@ -930,6 +962,14 @@ class SessionSetup(arcade.Window):
 
         if "money_inject" in config:
             self.money_inject = int(config["money_inject"])
+        try:
+            fraction = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored death penalty setting: %s", exc)
+        else:
+            self.death_penalty_enabled = fraction is not None
+            if fraction is not None:
+                self.death_penalty = fraction
 
         # Load maps list (new format) or single map (old format)
         if "maps" in config:
@@ -994,6 +1034,7 @@ class SessionSetup(arcade.Window):
             **self.combo_weights,
             "round_time": int(self.round_time),
             "money_inject": int(self.money_inject),
+            "death_penalty": self.death_penalty if self.death_penalty_enabled else None,
             "maps": maps_out,
         }
 

@@ -13,8 +13,12 @@ from dataclasses import asdict
 import yaml
 
 from common.config_reader import resource_path
+from common.logger import get_logger
+from common.player_constants import DEFAULT_DEATH_PENALTY
 from cfg.value_limits import ValueLimitError
-from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from game_engine.session_parser import (
+    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer, parse_death_penalty,
+)
 from game_engine.shop_pricing import (
     MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
 )
@@ -171,7 +175,11 @@ class TkBomberServer(BomberServerBase):
             use_lights=use_lights,
         )
 
-        self.session_config = self._load_session_config_dict(self.session_path)
+        try:
+            self.session_config = self._load_session_config_dict(self.session_path)
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored session configuration: %s", exc)
+            self.session_config = self._default_session_config_dict()
         self.debug_prints = False
 
     ##################
@@ -386,8 +394,6 @@ class TkBomberServer(BomberServerBase):
         return True
 
     def ui_fatal_error(self, message: str) -> None:
-        from common.logger import get_logger
-
         get_logger().error(message)
         if self.root is not None:
             messagebox.showerror("Server error", message, parent=self.root)
@@ -1088,6 +1094,7 @@ class TkBomberServer(BomberServerBase):
             **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
             "money_inject": int(getattr(self.session, "money_inject", 500)),
+            "death_penalty": self.session.death_penalty,
             "maps": [],
         }
 
@@ -1123,6 +1130,7 @@ class TkBomberServer(BomberServerBase):
             config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
         config["money_inject"] = int(config["money_inject"])
+        config["death_penalty"] = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
 
         if not isinstance(config["maps"], list):
             config["maps"] = []
@@ -1323,6 +1331,25 @@ class TkBomberServer(BomberServerBase):
 
         self._session_editor_row(form, 8, "Round time", round_time_var)
         self._session_editor_row(form, 9, "Money after each round", money_inject_var)
+        fraction = self.session_config["death_penalty"]
+        death_penalty_enabled = tk.BooleanVar(value=fraction is not None)
+        death_penalty_var = tk.StringVar(value=str(DEFAULT_DEATH_PENALTY if fraction is None else fraction))
+        ttk.Checkbutton(
+            form, text="Death penalty", variable=death_penalty_enabled
+        ).grid(row=10, column=1, sticky="w", pady=8)
+        penalty_form = ttk.Frame(form)
+        penalty_form.grid(row=11, column=0, columnspan=2, sticky="ew")
+        penalty_form.columnconfigure(1, weight=1)
+        self._session_editor_row(penalty_form, 0, "Money kept on death (0–1)", death_penalty_var)
+
+        def update_death_penalty_visibility(*_args: str) -> None:
+            if death_penalty_enabled.get():
+                penalty_form.grid()
+            else:
+                penalty_form.grid_remove()
+
+        death_penalty_enabled.trace_add("write", update_death_penalty_visibility)
+        update_death_penalty_visibility()
 
         form.columnconfigure(1, weight=1)
 
@@ -1359,6 +1386,7 @@ class TkBomberServer(BomberServerBase):
                     **{key: float(value.get()) for key, value in weight_vars.items()},
                     "round_time": int(round_time_var.get()),
                     "money_inject": int(money_inject_var.get()),
+                    "death_penalty": float(death_penalty_var.get()) if death_penalty_enabled.get() else None,
                     "maps": maps,
                 }
                 return self._normalize_session_config_dict(config)
@@ -1410,7 +1438,11 @@ class TkBomberServer(BomberServerBase):
             if not filename:
                 return
 
-            config = self._load_session_config_dict(Path(filename))
+            try:
+                config = self._load_session_config_dict(Path(filename))
+            except ValueLimitError as exc:
+                get_logger().warning("Ignored session configuration: %s", exc)
+                return
 
             self.session_config = config
 
@@ -1427,6 +1459,9 @@ class TkBomberServer(BomberServerBase):
                 value.set(str(config[key]))
             round_time_var.set(str(config["round_time"]))
             money_inject_var.set(str(config["money_inject"]))
+            fraction = config["death_penalty"]
+            death_penalty_var.set(str(DEFAULT_DEATH_PENALTY if fraction is None else fraction))
+            death_penalty_enabled.set(fraction is not None)
 
             maps_setter(config.get("maps", []))
 

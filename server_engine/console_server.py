@@ -202,6 +202,9 @@ class ConsoleBomberServer(BomberServerBase):
         print(f"State       : {state.name}")
         print(f"Connected   : {len(players) + len(spectators)} ({len(spectators)} spectating)")
         print(f"Rounds left : {self.rounds_left}")
+        fraction = self.session.death_penalty
+        penalty = "off" if fraction is None else f"keep {fraction:.4g} on death"
+        print(f"Death penalty: {penalty}")
         print(f"Server IP   : {self._server_ip}")
         print(f"Ping / Pong : {self.ping_count} / {self.pong_count}")
         if state == ServerState.LOBBY:

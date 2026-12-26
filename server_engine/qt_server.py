@@ -12,9 +12,13 @@ from typing import Optional, Any
 import yaml
 
 from common.config_reader import resource_path
+from common.logger import get_logger
+from common.player_constants import DEFAULT_DEATH_PENALTY
 from cfg.value_limits import ValueLimitError
 from network_stack.shared.web_utils import get_local_ip
-from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from game_engine.session_parser import (
+    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer, parse_death_penalty,
+)
 from game_engine.shop_pricing import (
     MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
 )
@@ -193,7 +197,11 @@ class QtBomberServer(BomberServerBase):
             use_lights=use_lights,
         )
 
-        self.session_config = self._load_session_config_dict(self.session_path)
+        try:
+            self.session_config = self._load_session_config_dict(self.session_path)
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored session configuration: %s", exc)
+            self.session_config = self._default_session_config_dict()
         self.debug_prints = False
 
     ##################
@@ -267,8 +275,6 @@ class QtBomberServer(BomberServerBase):
         return True
 
     def ui_fatal_error(self, message: str) -> None:
-        from common.logger import get_logger
-
         get_logger().error(message)
         if self.app is not None:
             QMessageBox.critical(self.win, "Server error", message)
@@ -818,6 +824,7 @@ class QtBomberServer(BomberServerBase):
             **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
             "money_inject": int(getattr(self.session, "money_inject", 500)),
+            "death_penalty": self.session.death_penalty,
             "base_dig_power": int(getattr(self.session, "base_dig_power", 1)),
             "maps": [],
         }
@@ -854,6 +861,7 @@ class QtBomberServer(BomberServerBase):
             config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
         config["money_inject"] = int(config["money_inject"])
+        config["death_penalty"] = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
         config["base_dig_power"] = int(config["base_dig_power"])
         if not isinstance(config["maps"], list):
             config["maps"] = []
@@ -1129,6 +1137,18 @@ class SessionEditorDialog(QDialog):
         update_combo_weight_visibility()
         form.addRow("Round time (s)", self.round_time)
         form.addRow("Money after each round", self.money_inject)
+        self.death_penalty_enabled = QCheckBox()
+        self.death_penalty = QDoubleSpinBox()
+        self.death_penalty.setRange(0, 1)
+        self.death_penalty.setDecimals(4)
+        self.death_penalty.setSingleStep(0.05)
+        form.addRow("Death penalty", self.death_penalty_enabled)
+        form.addRow("Money kept on death", self.death_penalty)
+        self.death_penalty_enabled.toggled.connect(
+            lambda enabled: form.setRowVisible(self.death_penalty, enabled)
+        )
+        self._load_death_penalty(config["death_penalty"])
+        form.setRowVisible(self.death_penalty, self.death_penalty_enabled.isChecked())
         form.addRow("Base dig power", self.base_dig_power)
         root.addLayout(form)
 
@@ -1265,6 +1285,10 @@ class SessionEditorDialog(QDialog):
             else:
                 widget.setValue(config[key])
 
+    def _load_death_penalty(self, fraction: float | None) -> None:
+        self.death_penalty.setValue(DEFAULT_DEATH_PENALTY if fraction is None else fraction)
+        self.death_penalty_enabled.setChecked(fraction is not None)
+
     def _collect(self) -> Optional[dict[str, Any]]:
         try:
             config = {
@@ -1282,6 +1306,7 @@ class SessionEditorDialog(QDialog):
                 **{key: weight.value() for key, weight in self.combo_weights.items()},
                 "round_time": int(self.round_time.value()),
                 "money_inject": int(self.money_inject.value()),
+                "death_penalty": self.death_penalty.value() if self.death_penalty_enabled.isChecked() else None,
                 "base_dig_power": int(self.base_dig_power.value()),
                 "maps": [self.server._map_entry_to_yaml_value(e) for e in self.map_entries],
             }
@@ -1325,7 +1350,11 @@ class SessionEditorDialog(QDialog):
         )
         if not filename:
             return
-        config = self.server._load_session_config_dict(Path(filename))
+        try:
+            config = self.server._load_session_config_dict(Path(filename))
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored session configuration: %s", exc)
+            return
         self.money.setValue(int(config["starting_money"]))
         self.market_type.setCurrentIndex(
             self.market_type.findData(int(config["floating_market"]))
@@ -1342,6 +1371,7 @@ class SessionEditorDialog(QDialog):
             weight.setValue(config[key])
         self.round_time.setValue(int(config["round_time"]))
         self.money_inject.setValue(int(config["money_inject"]))
+        self._load_death_penalty(config["death_penalty"])
         self.base_dig_power.setValue(int(config["base_dig_power"]))
         self.map_entries = [
             self.server._normalize_map_entry_for_editor(e) for e in config.get("maps", [])

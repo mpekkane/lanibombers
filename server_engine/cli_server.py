@@ -280,7 +280,10 @@ class CursesBomberServer(BomberServerBase):
 
         state_attr = self._color(3) | curses.A_BOLD
         self._safe_addstr(stdscr, status_y, 0, "State          : ")
-        self._safe_addstr_attr(stdscr, status_y, 17, state.name, state_attr)
+        state_text = state.name
+        if state == ServerState.LOBBY:
+            state_text += f" | Red Alert {'on' if self.lobby_alert else 'off'}"
+        self._safe_addstr_attr(stdscr, status_y, 17, state_text, state_attr)
 
         self._safe_addstr(
             stdscr, status_y + 1, 0,
@@ -296,9 +299,9 @@ class CursesBomberServer(BomberServerBase):
         self._safe_addstr(
             stdscr, status_y + 4, 0, f"Ping / Pong    : {self.ping_count}/{self.pong_count} ({avg_ping})"
         )
-        if state == ServerState.LOBBY:
-            alert = "on" if self.lobby_alert else "off"
-            self._safe_addstr(stdscr, status_y + 5, 0, f"Red Alert      : {alert}")
+        fraction = self.session.death_penalty
+        penalty = "off" if fraction is None else f"keep {fraction:.4g} on death"
+        self._safe_addstr(stdscr, status_y + 5, 0, f"Death penalty  : {penalty}")
 
         self._draw_players(
             stdscr=stdscr,

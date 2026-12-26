@@ -7,7 +7,7 @@ from game_engine.entities import Player
 from uuid import UUID, uuid4
 from game_engine.entities import BombType, ToolType
 from game_engine.spawn_points import SpawnType
-from common.player_constants import BASE_DIGGING_POWER
+from common.player_constants import BASE_DIGGING_POWER, DEFAULT_DEATH_PENALTY
 from cfg import value_limits as limits
 
 
@@ -31,6 +31,21 @@ COMBO_WEIGHT_LABELS = {
     "weight_kill": "Kill weight",
     "weight_money": "Treasure weight",
 }
+
+
+def parse_death_penalty(value: float | str | None) -> float | None:
+    if value is None or isinstance(value, str) and value.strip().lower() in ("", "none", "null"):
+        return None
+    message = "Money kept on death (death_penalty) must be between 0 and 1, or null"
+    if isinstance(value, bool):
+        raise limits.ValueLimitError(message)
+    try:
+        fraction = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise limits.ValueLimitError(message) from exc
+    if not 0 <= fraction <= 1:
+        raise limits.ValueLimitError(message)
+    return fraction
 
 
 class SessionPlayer:
@@ -124,6 +139,7 @@ class Session:
         count_monster_kills: bool = True,
         market_increment: int = 1,
         market_parameters: MarketParameters = MarketParameters(),
+        death_penalty: float | None = DEFAULT_DEATH_PENALTY,
     ) -> None:
         if len(maps) > limits.ROUNDS_MAX:
             raise limits.ValueLimitError(f"A session cannot exceed {limits.ROUNDS_MAX} rounds")
@@ -142,6 +158,7 @@ class Session:
         self.round_time = round_time
         self.maps = maps
         self.money_inject = money_inject
+        self.death_penalty = parse_death_penalty(death_penalty)
         self.base_dig_power = base_dig_power
         self.scoring_type = scoring_type
         self.weight_survival = weight_survival
@@ -247,6 +264,7 @@ class Session:
             weight_kill=config.get_config_def("weight_kill", float, 1.0),
             weight_money=config.get_config_def("weight_money", float, 1.0),
             count_monster_kills=config.get_config_def("count_monster_kills", bool, True),
+            death_penalty=config.config.get("death_penalty", DEFAULT_DEATH_PENALTY),
         )
 
     @staticmethod

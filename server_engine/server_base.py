@@ -602,6 +602,7 @@ class BomberServerBase:
                 spawn_type=self.session.spawn_type,
                 max_round_time=self.session.round_time,
                 lighting_fx=self.lighting_fx,
+                death_penalty=self.session.death_penalty,
             )
             self.engine.set_render_callback(self.render_callback)
             self.engine.load_map(self.map_data)

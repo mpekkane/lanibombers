@@ -15,6 +15,7 @@ from itertools import chain
 import random
 from enum import Enum
 from copy import deepcopy
+from decimal import Decimal
 from threading import Lock
 from uuid import UUID
 from cfg import value_limits as limits
@@ -97,7 +98,9 @@ from game_engine.render_state import ExplosionVisual, RenderState, SoundType
 from game_engine.utils import xy_to_tile, clamp
 from game_engine.session_parser import (
     SessionPlayer,
+    parse_death_penalty,
 )
+from common.player_constants import DEFAULT_DEATH_PENALTY
 from game_engine.spawn_points import get_spawn_points, SpawnType
 from common.logger import get_logger
 from game_engine.lighting_effects import LightingEffects
@@ -133,6 +136,7 @@ class GameEngine:
         spawn_type: SpawnType = SpawnType.EDGES,
         max_round_time: int = -1,
         lighting_fx: Optional[LightingEffects] = None,
+        death_penalty: float | None = DEFAULT_DEATH_PENALTY,
     ):
         if not limits.map_dimensions_fit(width, height):
             raise limits.ValueLimitError(f"Map dimensions must be between 0 and {limits.MAP_DIMENSION_MAX}")
@@ -181,6 +185,7 @@ class GameEngine:
         self.round_start_time: Optional[float] = None
         self.log = get_logger()
         self.lighting_fx = lighting_fx
+        self.death_penalty = parse_death_penalty(death_penalty)
         self.starting_players = 0
 
     def set_render_callback(self, callback: Callable[[RenderState], None]) -> None:
@@ -585,6 +590,9 @@ class GameEngine:
         self.queue_sound(SoundType.DIE)
         self.event_resolver.cancel_object_events(player.id)
         self.movement.forget(player)
+
+        if self.death_penalty is not None:
+            player.money = int(player.money * Decimal(str(self.death_penalty)))
 
         # record kill
         if killer is not None and player.id != killer:
