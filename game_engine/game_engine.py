@@ -99,6 +99,7 @@ from game_engine.utils import xy_to_tile, clamp
 from game_engine.session_parser import (
     SessionPlayer,
     parse_death_penalty,
+    parse_plant_cooldown,
 )
 from common.player_constants import DEFAULT_DEATH_PENALTY
 from game_engine.spawn_points import get_spawn_points, SpawnType
@@ -137,6 +138,8 @@ class GameEngine:
         max_round_time: int = -1,
         lighting_fx: Optional[LightingEffects] = None,
         death_penalty: float | None = DEFAULT_DEATH_PENALTY,
+        plant_cooldown: float = 0.0,
+        reset_plant_cooldown_on_switch: bool = False,
     ):
         if not limits.map_dimensions_fit(width, height):
             raise limits.ValueLimitError(f"Map dimensions must be between 0 and {limits.MAP_DIMENSION_MAX}")
@@ -186,6 +189,9 @@ class GameEngine:
         self.log = get_logger()
         self.lighting_fx = lighting_fx
         self.death_penalty = parse_death_penalty(death_penalty)
+        self.plant_cooldown = parse_plant_cooldown(plant_cooldown)
+        self.reset_plant_cooldown_on_switch = reset_plant_cooldown_on_switch
+        self._last_plant_times: dict[UUID, float] = {}
         self.starting_players = 0
 
     def set_render_callback(self, callback: Callable[[RenderState], None]) -> None:
@@ -279,16 +285,28 @@ class GameEngine:
                 self.event_resolver.schedule_event(
                     Event(trigger_at=now, target=cmd, event_type="command")
                 )
-            elif cmd.action == Action.FIRE:
-                if cmd.bomb is not None:
-                    # GEN-5: bombs go into the actor's current tile.
-                    cmd.bomb.x, cmd.bomb.y = self.movement.current_tile(cmd.entity)
-                    # 1. Inventory check — must own this bomb type.
-                    if not isinstance(cmd.entity, Player):
+            elif cmd.action == Action.CHOOSE:
+                if isinstance(cmd.entity, Player) and cmd.weapon is not None:
+                    switched = cmd.entity.select(cmd.weapon)
+                    if switched and self.reset_plant_cooldown_on_switch:
+                        self._last_plant_times.pop(cmd.entity.id, None)
+            elif cmd.action == Action.FIRE and isinstance(cmd.entity, Player):
+                if self.plant_cooldown:
+                    last_plant = self._last_plant_times.get(cmd.entity.id)
+                    if last_plant is not None and cmd.timestamp < last_plant + self.plant_cooldown:
                         continue
+                bomb = cmd.bomb
+                if bomb is None:
+                    bomb = cmd.entity.plant_bomb(cmd.timestamp)
+                    if bomb is not None and cmd.direction is not None:
+                        bomb.direction = cmd.direction
+                if bomb is not None:
+                    # GEN-5: bombs go into the actor's current tile.
+                    bomb.x, bomb.y = self.movement.current_tile(cmd.entity)
+                    # 1. Inventory check — must own this bomb type.
                     inv_index = None
                     for i, (bt, count) in enumerate(cmd.entity.inventory):
-                        if bt == cmd.bomb.bomb_type and count > 0:
+                        if bt == bomb.bomb_type and count > 0:
                             inv_index = i
                             break
                     if inv_index is None:
@@ -296,9 +314,9 @@ class GameEngine:
                     # 2. Tile-occupancy check — one bomb per tile across
                     # both live bombs and in-flight delayed placements.
                     occupied = any(
-                        b.x == cmd.bomb.x and b.y == cmd.bomb.y for b in self.bombs
+                        b.x == bomb.x and b.y == bomb.y for b in self.bombs
                     ) or any(
-                        b.x == cmd.bomb.x and b.y == cmd.bomb.y
+                        b.x == bomb.x and b.y == bomb.y
                         for b in self.pending_bombs
                     )
                     if occupied:
@@ -309,17 +327,19 @@ class GameEngine:
                     # 3. Commit: decrement inventory and place.
                     bt, count = cmd.entity.inventory[inv_index]
                     cmd.entity.inventory[inv_index] = (bt, count - 1)
+                    if self.plant_cooldown:
+                        self._last_plant_times[cmd.entity.id] = cmd.timestamp
                     # Immediate-effect weapons fire on press — no spawn
                     # delay (they aren't pushable objects you'd want to
                     # step away from). Everything else gets the small
                     # placement delay so "plant and push" feels natural.
-                    if cmd.bomb.bomb_type in IMMEDIATE_FIRE_BOMBS:
-                        self.plant_bomb(cmd.bomb)
+                    if bomb.bomb_type in IMMEDIATE_FIRE_BOMBS:
+                        self.plant_bomb(bomb)
                     else:
-                        self.pending_bombs.append(cmd.bomb)
+                        self.pending_bombs.append(bomb)
                         plant_event = Event(
                             trigger_at=cmd.timestamp + BOMB_PLACEMENT_DELAY,
-                            target=cmd.bomb,
+                            target=bomb,
                             event_type="plant",
                         )
                         self.event_resolver.schedule_event(plant_event)

@@ -26,7 +26,10 @@ from common.player_constants import DEFAULT_DEATH_PENALTY
 from game_engine.map_loader import load_map
 from game_engine.random_map_generator import RandomMapGenerator
 from game_engine.render_state import RenderState
-from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, parse_death_penalty
+from game_engine.session_parser import (
+    COMBO_WEIGHT_LABELS, ScoringType,
+    parse_death_penalty, parse_plant_cooldown, parse_reset_plant_cooldown_on_switch,
+)
 from game_engine.shop_pricing import (
     MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
 )
@@ -44,6 +47,8 @@ WINDOW_HEIGHT = 960
 WINDOW_TITLE = "Session Setup"
 DEATH_PENALTY_LABEL = "Death penalty"
 MONEY_KEPT_LABEL = "Money kept on death"
+PLANT_COOLDOWN_LABEL = "Plant cooldown (s)"
+RESET_PLANT_COOLDOWN_LABEL = "Reset plant cooldown on weapon switch"
 
 DEFAULT_RANDOM_PARAMS = {
     "width": 64,
@@ -119,6 +124,8 @@ class SessionSetup(arcade.Window):
         self.count_monster_kills = True
         self.combo_weights = dict.fromkeys(COMBO_WEIGHT_LABELS, 1.0)
         self.round_time = 60
+        self.plant_cooldown = 0.0
+        self.reset_plant_cooldown_on_switch = False
         self.money_inject = 500
         self.death_penalty_enabled = True
         self.death_penalty = DEFAULT_DEATH_PENALTY
@@ -330,6 +337,22 @@ class SessionSetup(arcade.Window):
                 max_value=600,
             ),
             MenuField(
+                name=PLANT_COOLDOWN_LABEL,
+                field_type=FieldType.NUMERIC,
+                value=self.plant_cooldown,
+                step=0.05,
+                min_value=0,
+                max_value=float("inf"),
+            ),
+            MenuField(
+                name=RESET_PLANT_COOLDOWN_LABEL,
+                field_type=FieldType.OPTION,
+                value=self.reset_plant_cooldown_on_switch,
+                options=[False, True],
+                option_names=["Off", "On"],
+                selected_option_index=int(self.reset_plant_cooldown_on_switch),
+            ),
+            MenuField(
                 name="Money after each round",
                 field_type=FieldType.NUMERIC,
                 value=self.money_inject,
@@ -462,7 +485,7 @@ class SessionSetup(arcade.Window):
         if menu_field.field_type == FieldType.NUMERIC:
             val = menu_field.value
             # Multiplier fields: display as percentage
-            if menu_field.name == MONEY_KEPT_LABEL:
+            if menu_field.name in (MONEY_KEPT_LABEL, PLANT_COOLDOWN_LABEL):
                 text = f"{val:g}"
             elif menu_field.name in ("Damage Multiplier", "Speed Multiplier"):
                 text = f"{int(round(val * 100))}%"
@@ -871,6 +894,10 @@ class SessionSetup(arcade.Window):
             self.count_monster_kills = changed_field.value
         elif name == "Round time":
             self.round_time = changed_field.value
+        elif name == PLANT_COOLDOWN_LABEL:
+            self.plant_cooldown = changed_field.value
+        elif name == RESET_PLANT_COOLDOWN_LABEL:
+            self.reset_plant_cooldown_on_switch = changed_field.value
         elif name == "Money after each round":
             self.money_inject = int(changed_field.value)
         elif name == DEATH_PENALTY_LABEL:
@@ -963,6 +990,18 @@ class SessionSetup(arcade.Window):
 
         if "round_time" in config:
             self.round_time = int(config["round_time"])
+        try:
+            self.plant_cooldown = parse_plant_cooldown(config.get("plant_cooldown", 0.0))
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored plant cooldown: %s", exc)
+            self.plant_cooldown = 0.0
+        try:
+            self.reset_plant_cooldown_on_switch = parse_reset_plant_cooldown_on_switch(
+                config.get("reset_plant_cooldown_on_switch", False)
+            )
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored weapon switch cooldown reset: %s", exc)
+            self.reset_plant_cooldown_on_switch = False
 
         if "money_inject" in config:
             self.money_inject = int(config["money_inject"])
@@ -1038,6 +1077,8 @@ class SessionSetup(arcade.Window):
             "count_monster_kills": self.count_monster_kills,
             **self.combo_weights,
             "round_time": int(self.round_time),
+            "plant_cooldown": self.plant_cooldown,
+            "reset_plant_cooldown_on_switch": self.reset_plant_cooldown_on_switch,
             "money_inject": int(self.money_inject),
             "death_penalty": self.death_penalty if self.death_penalty_enabled else None,
             "maps": maps_out,

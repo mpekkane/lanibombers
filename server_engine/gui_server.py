@@ -18,7 +18,8 @@ from common.logger import get_logger
 from common.player_constants import DEFAULT_DEATH_PENALTY
 from cfg.value_limits import ValueLimitError
 from game_engine.session_parser import (
-    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer, parse_death_penalty,
+    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer,
+    parse_death_penalty, parse_plant_cooldown, parse_reset_plant_cooldown_on_switch,
 )
 from game_engine.shop_pricing import (
     MARKET_FIELDS, SHOP_ITEMS, MarketParameters, MarketType,
@@ -1096,6 +1097,8 @@ class TkBomberServer(BomberServerBase):
             "count_monster_kills": self.session.count_monster_kills,
             **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
+            "plant_cooldown": self.session.plant_cooldown,
+            "reset_plant_cooldown_on_switch": self.session.reset_plant_cooldown_on_switch,
             "money_inject": int(getattr(self.session, "money_inject", 500)),
             "death_penalty": self.session.death_penalty,
             "maps": [],
@@ -1134,6 +1137,10 @@ class TkBomberServer(BomberServerBase):
         for key in COMBO_WEIGHT_LABELS:
             config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
+        config["plant_cooldown"] = parse_plant_cooldown(config.get("plant_cooldown", 0.0))
+        config["reset_plant_cooldown_on_switch"] = parse_reset_plant_cooldown_on_switch(
+            config.get("reset_plant_cooldown_on_switch", False)
+        )
         config["money_inject"] = int(config["money_inject"])
         config["death_penalty"] = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
 
@@ -1233,6 +1240,10 @@ class TkBomberServer(BomberServerBase):
         )
         round_time_var = tk.StringVar(
             value=str(self.session_config.get("round_time", 60))
+        )
+        plant_cooldown_var = tk.StringVar(value=str(self.session_config["plant_cooldown"]))
+        reset_plant_cooldown_var = tk.BooleanVar(
+            value=self.session_config["reset_plant_cooldown_on_switch"]
         )
         money_inject_var = tk.StringVar(
             value=str(self.session_config.get("money_inject", 500))
@@ -1385,6 +1396,10 @@ class TkBomberServer(BomberServerBase):
         ttk.Button(form, text="Ban weapons", command=open_banned_items).grid(
             row=12, column=1, sticky="w", pady=8
         )
+        self._session_editor_row(form, 13, "Plant cooldown (s)", plant_cooldown_var)
+        ttk.Checkbutton(
+            form, text="Reset plant cooldown on weapon switch", variable=reset_plant_cooldown_var
+        ).grid(row=14, column=1, sticky="w", pady=8)
 
         form.columnconfigure(1, weight=1)
 
@@ -1421,6 +1436,8 @@ class TkBomberServer(BomberServerBase):
                     "count_monster_kills": count_monster_kills_var.get(),
                     **{key: float(value.get()) for key, value in weight_vars.items()},
                     "round_time": int(round_time_var.get()),
+                    "plant_cooldown": plant_cooldown_var.get(),
+                    "reset_plant_cooldown_on_switch": reset_plant_cooldown_var.get(),
                     "money_inject": int(money_inject_var.get()),
                     "death_penalty": float(death_penalty_var.get()) if death_penalty_enabled.get() else None,
                     "maps": maps,
@@ -1496,6 +1513,8 @@ class TkBomberServer(BomberServerBase):
             for key, value in weight_vars.items():
                 value.set(str(config[key]))
             round_time_var.set(str(config["round_time"]))
+            plant_cooldown_var.set(str(config["plant_cooldown"]))
+            reset_plant_cooldown_var.set(config["reset_plant_cooldown_on_switch"])
             money_inject_var.set(str(config["money_inject"]))
             fraction = config["death_penalty"]
             death_penalty_var.set(str(DEFAULT_DEATH_PENALTY if fraction is None else fraction))

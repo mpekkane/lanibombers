@@ -18,7 +18,8 @@ from common.player_constants import DEFAULT_DEATH_PENALTY
 from cfg.value_limits import ValueLimitError
 from network_stack.shared.web_utils import get_local_ip
 from game_engine.session_parser import (
-    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer, parse_death_penalty,
+    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer,
+    parse_death_penalty, parse_plant_cooldown, parse_reset_plant_cooldown_on_switch,
 )
 from game_engine.shop_pricing import (
     MARKET_FIELDS, SHOP_ITEMS, MarketParameters, MarketType,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QLineEdit,
     QSplitter,
     QDialog,
     QScrollArea,
@@ -828,6 +830,8 @@ class QtBomberServer(BomberServerBase):
             "count_monster_kills": self.session.count_monster_kills,
             **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
+            "plant_cooldown": self.session.plant_cooldown,
+            "reset_plant_cooldown_on_switch": self.session.reset_plant_cooldown_on_switch,
             "money_inject": int(getattr(self.session, "money_inject", 500)),
             "death_penalty": self.session.death_penalty,
             "base_dig_power": int(getattr(self.session, "base_dig_power", 1)),
@@ -867,6 +871,10 @@ class QtBomberServer(BomberServerBase):
         for key in COMBO_WEIGHT_LABELS:
             config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
+        config["plant_cooldown"] = parse_plant_cooldown(config.get("plant_cooldown", 0.0))
+        config["reset_plant_cooldown_on_switch"] = parse_reset_plant_cooldown_on_switch(
+            config.get("reset_plant_cooldown_on_switch", False)
+        )
         config["money_inject"] = int(config["money_inject"])
         config["death_penalty"] = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
         config["base_dig_power"] = int(config["base_dig_power"])
@@ -1148,6 +1156,11 @@ class SessionEditorDialog(QDialog):
         self.scoring_type.currentIndexChanged.connect(update_combo_weight_visibility)
         update_combo_weight_visibility()
         form.addRow("Round time (s)", self.round_time)
+        self.plant_cooldown = QLineEdit(str(config["plant_cooldown"]))
+        form.addRow("Plant cooldown (s)", self.plant_cooldown)
+        self.reset_plant_cooldown_on_switch = QCheckBox()
+        self.reset_plant_cooldown_on_switch.setChecked(config["reset_plant_cooldown_on_switch"])
+        form.addRow("Reset plant cooldown on weapon switch", self.reset_plant_cooldown_on_switch)
         form.addRow("Money after each round", self.money_inject)
         self.death_penalty_enabled = QCheckBox()
         self.death_penalty = QDoubleSpinBox()
@@ -1349,6 +1362,8 @@ class SessionEditorDialog(QDialog):
                 "count_monster_kills": self.count_monster_kills.isChecked(),
                 **{key: weight.value() for key, weight in self.combo_weights.items()},
                 "round_time": int(self.round_time.value()),
+                "plant_cooldown": self.plant_cooldown.text(),
+                "reset_plant_cooldown_on_switch": self.reset_plant_cooldown_on_switch.isChecked(),
                 "money_inject": int(self.money_inject.value()),
                 "death_penalty": self.death_penalty.value() if self.death_penalty_enabled.isChecked() else None,
                 "base_dig_power": int(self.base_dig_power.value()),
@@ -1415,6 +1430,8 @@ class SessionEditorDialog(QDialog):
         for key, weight in self.combo_weights.items():
             weight.setValue(config[key])
         self.round_time.setValue(int(config["round_time"]))
+        self.plant_cooldown.setText(str(config["plant_cooldown"]))
+        self.reset_plant_cooldown_on_switch.setChecked(config["reset_plant_cooldown_on_switch"])
         self.money_inject.setValue(int(config["money_inject"]))
         self._load_death_penalty(config["death_penalty"])
         self.base_dig_power.setValue(int(config["base_dig_power"]))

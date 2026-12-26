@@ -1,6 +1,7 @@
 from __future__ import annotations
 from game_engine.shop_pricing import MarketParameters, MarketType, parse_banned_items, parse_market_increment
 from enum import IntEnum
+from math import isfinite
 from typing import List, Tuple, Dict
 from common.config_reader import ConfigReader
 from common.item_dictionary import ItemType
@@ -47,6 +48,25 @@ def parse_death_penalty(value: float | str | None) -> float | None:
     if not 0 <= fraction <= 1:
         raise limits.ValueLimitError(message)
     return fraction
+
+
+def parse_plant_cooldown(value: float | str) -> float:
+    message = "Plant cooldown (plant_cooldown) must be a finite, non-negative number of seconds"
+    if isinstance(value, bool):
+        raise limits.ValueLimitError(message)
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise limits.ValueLimitError(message) from exc
+    if not isfinite(seconds) or seconds < 0:
+        raise limits.ValueLimitError(message)
+    return seconds
+
+
+def parse_reset_plant_cooldown_on_switch(value: bool) -> bool:
+    if not isinstance(value, bool):
+        raise limits.ValueLimitError("Reset plant cooldown on weapon switch must be true or false")
+    return value
 
 
 class SessionPlayer:
@@ -142,6 +162,8 @@ class Session:
         market_parameters: MarketParameters = MarketParameters(),
         death_penalty: float | None = DEFAULT_DEATH_PENALTY,
         banned_items: frozenset[ItemType] = frozenset(),
+        plant_cooldown: float | str = 0.0,
+        reset_plant_cooldown_on_switch: bool = False,
     ) -> None:
         if len(maps) > limits.ROUNDS_MAX:
             raise limits.ValueLimitError(f"A session cannot exceed {limits.ROUNDS_MAX} rounds")
@@ -162,6 +184,10 @@ class Session:
         self.maps = maps
         self.money_inject = money_inject
         self.death_penalty = parse_death_penalty(death_penalty)
+        self.plant_cooldown = parse_plant_cooldown(plant_cooldown)
+        self.reset_plant_cooldown_on_switch = parse_reset_plant_cooldown_on_switch(
+            reset_plant_cooldown_on_switch
+        )
         self.base_dig_power = base_dig_power
         self.scoring_type = scoring_type
         self.weight_survival = weight_survival
@@ -269,6 +295,8 @@ class Session:
             weight_money=config.get_config_def("weight_money", float, 1.0),
             count_monster_kills=config.get_config_def("count_monster_kills", bool, True),
             death_penalty=config.config.get("death_penalty", DEFAULT_DEATH_PENALTY),
+            plant_cooldown=config.config.get("plant_cooldown", 0.0),
+            reset_plant_cooldown_on_switch=config.config.get("reset_plant_cooldown_on_switch", False),
         )
 
     @staticmethod

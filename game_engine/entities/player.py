@@ -127,24 +127,28 @@ class Player(DynamicEntity):
     def initialize_player(self, money: int) -> None:
         pass
 
-    def select(self, target_type: BombType) -> None:
-        for i, (bomb_type, _count) in enumerate(self.inventory):
+    def select(self, target_type: BombType) -> bool:
+        previous_type = (
+            self.inventory[self.selected][0]
+            if 0 <= self.selected < len(self.inventory) else None
+        )
+        self.remove_empty_weapons()
+        for i, (bomb_type, _) in enumerate(self.inventory):
             if bomb_type == target_type:
                 self.set_selected(i)
-
-        self.remove_empty_weapons()
+                return bomb_type != previous_type
+        return False
 
     def remove_empty_weapons(self) -> None:
-        for i, (weapon, count) in enumerate(self.inventory):
-            if count <= 0:
+        for i in reversed(range(len(self.inventory))):
+            if self.inventory[i][1] <= 0:
                 del self.inventory[i]
-
                 if self.selected > i:
                     self.selected -= 1
-
-                # Adjust selected index if it's now out of bounds
-                if self.selected >= len(self.inventory) and self.inventory:
-                    self.set_selected(len(self.inventory) - 1)
+        if self.inventory:
+            self.set_selected(min(self.selected, len(self.inventory) - 1))
+        else:
+            self.selected = 0
 
     def update_selected(self, change: int) -> None:
         self.set_selected(self.selected + change)
@@ -159,7 +163,7 @@ class Player(DynamicEntity):
         selected_bomb_type, bomb_count = self.inventory[self.selected]
         self.selected_type = selected_bomb_type
 
-    def plant_bomb(self) -> Bomb | None:
+    def plant_bomb(self, placed_at: float | None = None) -> Bomb | None:
         if not self.inventory:
             return None
 
@@ -177,7 +181,7 @@ class Player(DynamicEntity):
             x=vx,
             y=vy,
             bomb_type=selected_bomb_type,
-            placed_at=Clock.now(),
+            placed_at=Clock.now() if placed_at is None else placed_at,
             owner_id=self.id,
             direction=self.direction,  # Pass player's direction for directed weapons
         )

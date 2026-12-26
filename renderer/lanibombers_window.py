@@ -589,7 +589,7 @@ class LanibombersWindow(arcade.Window):
                         break
                 if player and player.inventory:
                     current_type = player.inventory[player.selected][0]
-                    inv_types = [bt for bt, _c in player.inventory]
+                    inv_types = [bt for bt, count in player.inventory if count > 0]
                     ordered_in_inv = [bt for bt in self.weapon_order if bt in inv_types]
                     if ordered_in_inv:
                         try:

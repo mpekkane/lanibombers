@@ -11,6 +11,8 @@ damage_multiplier: 1.0
 speed_multiplier: 1.0
 spawn_type: 0
 round_time: 120
+plant_cooldown: 0.0
+reset_plant_cooldown_on_switch: false
 money_inject: 500
 death_penalty: 0.5  # Fraction of money kept on death. null disables the penalty.
 base_dig_power: 1

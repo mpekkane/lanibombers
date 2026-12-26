@@ -604,6 +604,8 @@ class BomberServerBase:
                 max_round_time=self.session.round_time,
                 lighting_fx=self.lighting_fx,
                 death_penalty=self.session.death_penalty,
+                plant_cooldown=self.session.plant_cooldown,
+                reset_plant_cooldown_on_switch=self.session.reset_plant_cooldown_on_switch,
             )
             self.engine.set_render_callback(self.render_callback)
             self.engine.load_map(self.map_data)
@@ -978,23 +980,13 @@ class BomberServerBase:
                 )
             )
 
-        else:
-            if cmd == Action.FIRE:
-                bomb = player.plant_bomb()
-                if bomb is not None:
-                    engine.input_queue.submit(
-                        InputCommand(
-                            entity=player,
-                            action=cmd,
-                            timestamp=now,
-                            bomb=bomb,
-                        )
-                    )
-
-            elif cmd == Action.REMOTE:
-                engine.input_queue.submit(
-                    InputCommand(entity=player, action=cmd, timestamp=now)
+        elif cmd in (Action.FIRE, Action.REMOTE):
+            engine.input_queue.submit(
+                InputCommand(
+                    entity=player, action=cmd, timestamp=now,
+                    direction=player.direction if cmd == Action.FIRE else None,
                 )
+            )
 
     def on_select(self, msg: ClientSelect, ctx: ClientContext) -> None:
         engine = self.engine
@@ -1010,7 +1002,9 @@ class BomberServerBase:
         except ValueError:
             return
 
-        player.select(target_type)
+        engine.input_queue.submit(
+            InputCommand(entity=player, action=Action.CHOOSE, timestamp=Clock.now(), weapon=target_type)
+        )
 
     def _ensure_timestamp(self, msg: Ping) -> None:
         if getattr(msg, "timestamp", None) is None:
