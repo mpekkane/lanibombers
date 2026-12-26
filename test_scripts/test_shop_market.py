@@ -9,17 +9,22 @@ from unittest.mock import Mock, patch
 
 import yaml
 
+from common.bomb_dictionary import BombType
 from common.config_reader import resource_path
+from common.item_dictionary import PowerupType, READY_ITEM
+from game_engine.entities.tool import Tool, ToolType
 from game_engine.session_parser import Session, SessionPlayer
 from game_engine.shop import Shop
-from game_engine.shop_pricing import MarketParameters, MarketType, SupplyMarket
+from game_engine.shop_pricing import (
+    SHOP_ITEMS, MarketParameters, MarketType, SupplyMarket, encode_banned_items,
+)
 from network_stack.messages.messages import ShopState
 from server_engine.server_base import BomberServerBase
 
 
 class ShopMarketTests(unittest.TestCase):
     def load_session(
-        self, mode: int, increment: int = 1, **parameters: int | float
+        self, mode: int, increment: int = 1, **parameters: object
     ) -> Session:
         config = yaml.safe_load(resource_path("cfg/session.yaml").read_text())
         for key in ("initial_supply", "restock", "supply_sensitivity", "supply_randomness",
@@ -39,6 +44,42 @@ class ShopMarketTests(unittest.TestCase):
                 shop = Shop([], session.floating_market)
                 message = ShopState.from_bytes(ShopState.from_shop(shop).to_bytes())
                 self.assertIs(message.market_type, mode)
+
+    def test_banned_items_keep_their_slots_without_entering_the_market(self) -> None:
+        bans = frozenset({BombType.SMALL_BOMB, PowerupType.DRILL})
+        for mode in MarketType:
+            with self.subTest(mode=mode):
+                session = self.load_session(int(mode), banned_items=encode_banned_items(bans))
+                player = SessionPlayer("Test", (0, 0, 0), 0, 500, 1)
+                server = SimpleNamespace(shop=None, players=[player], session=session)
+                BomberServerBase._update_shop(server)
+                shop = server.shop
+                self.assertEqual(session.banned_items, bans)
+                self.assertEqual(tuple(item for item, _ in shop.items), (*SHOP_ITEMS, READY_ITEM))
+                self.assertEqual(set(shop.pricing.market.item_prices), set(SHOP_ITEMS) - bans)
+                self.assertFalse(shop.purchase(0, player.name))
+                self.assertFalse(shop.purchase(SHOP_ITEMS.index(PowerupType.DRILL), player.name))
+                self.assertEqual(player.money, 500)
+                self.assertTrue(shop.purchase(1, player.name))
+                self.assertTrue(shop.sell(1, player.name))
+                BomberServerBase._update_shop(server)
+                message = ShopState.from_bytes(ShopState.from_shop(shop).to_bytes())
+                self.assertEqual({item for item, price in message.items if price is None}, bans)
+
+    def test_banned_weapon_can_still_be_collected_from_a_crate(self) -> None:
+        bomb = BombType.NUKE
+        player = SessionPlayer("Test", (0, 0, 0), 0, 500, 1)
+        shop = Shop([player], MarketType.STATIC, banned_items=frozenset({bomb}))
+        game_player = player.to_player()
+        with (
+            patch("game_engine.entities.player.random.choice", return_value=bomb),
+            patch("game_engine.entities.player.random.randint", return_value=2),
+        ):
+            self.assertTrue(game_player.pickup_tool(Tool.create(0, 0, ToolType.CRATE)))
+        self.assertIn((bomb, 2), game_player.inventory)
+        player.inventory = game_player.inventory
+        self.assertFalse(shop.sell(SHOP_ITEMS.index(bomb), player.name))
+        self.assertIn((bomb, 2), player.inventory)
 
     def test_constant_increment_and_refund(self) -> None:
         session = self.load_session(2, 7)

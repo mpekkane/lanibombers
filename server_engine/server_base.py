@@ -577,6 +577,7 @@ class BomberServerBase:
                 market_type=self.session.floating_market,
                 market_increment=self.session.market_increment,
                 market_parameters=self.session.market_parameters,
+                banned_items=self.session.banned_items,
             )
         else:
             self.shop.players = self.players

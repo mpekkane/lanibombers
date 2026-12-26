@@ -50,7 +50,7 @@ class ShopAI:
             (
                 price
                 for item, price in self.shop.items
-                if item != READY_ITEM and price > 0
+                if item != READY_ITEM and price is not None and price > 0
             ),
             default=0,
         )

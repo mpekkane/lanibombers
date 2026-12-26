@@ -3,11 +3,38 @@ from typing import List, Tuple, Dict
 from common.config_reader import ConfigReader
 from dataclasses import dataclass
 from enum import IntEnum
-from common.bomb_dictionary import BombType
+from cfg.value_limits import ValueLimitError
+from common.bomb_dictionary import BOMB_TYPES, BombType
 from common.item_dictionary import PowerupType, READY_ITEM, ItemType
+from game_engine.entities.tool import ToolType
 from abc import ABC, abstractmethod
 import math
 import random
+
+
+SHOP_ITEMS: tuple[ItemType, ...] = (*BOMB_TYPES, *PowerupType)
+
+
+def parse_banned_items(config: dict) -> frozenset[ItemType]:
+    bans = config.get("banned_items", {})
+    try:
+        bombs = {BombType(value) for value in bans.get("bombs", [])}
+        tools = {ToolType(value) for value in bans.get("tools", [])}
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueLimitError("Invalid banned items") from exc
+    return frozenset(
+        item for item in SHOP_ITEMS
+        if (item in bombs if isinstance(item, BombType) else ToolType.from_powerup(item) in tools)
+    )
+
+
+def encode_banned_items(items: frozenset[ItemType] | set[ItemType]) -> dict[str, list[int]]:
+    return {
+        "bombs": sorted(int(item) for item in items if isinstance(item, BombType)),
+        "tools": sorted(
+            int(ToolType.from_powerup(item)) for item in items if isinstance(item, PowerupType)
+        ),
+    }
 
 
 class MarketType(IntEnum):
@@ -155,38 +182,11 @@ class ShopPricing:
         market_type: MarketType,
         increment: int = 1,
         parameters: MarketParameters = MarketParameters(),
+        banned_items: frozenset[ItemType] = frozenset(),
     ) -> None:
         self.market_type = market_type
 
-        self.shop_items = [
-            BombType.SMALL_BOMB,
-            BombType.BIG_BOMB,
-            BombType.DYNAMITE,
-            BombType.C4,
-            BombType.LANDMINE,
-            BombType.SMALL_REMOTE,
-            BombType.BIG_REMOTE,
-            BombType.URETHANE,
-            BombType.SMALL_CROSS_BOMB,
-            BombType.BIG_CROSS_BOMB,
-            BombType.NUKE,
-            BombType.GRASSHOPPER,
-            BombType.FLAME_BARREL,
-            BombType.CRACKER_BARREL,
-            BombType.DIGGER_BOMB,
-            BombType.BIOSLIME,
-            BombType.METAL_PLATE,
-            BombType.FLAMETHROWER,
-            BombType.FIRE_EXTINGUISHER,
-            BombType.CLONE,
-            BombType.TELEPORT,
-            BombType.GRENADE,
-            PowerupType.KEVLAR_VEST,
-            PowerupType.SUPER_DRILL,
-            PowerupType.SMALL_PICK,
-            PowerupType.BIG_PICK,
-            PowerupType.DRILL,
-        ]
+        self.banned_items = banned_items
 
         self.init_prices()
         self.market = MarketFactory.get_market(
@@ -198,11 +198,16 @@ class ShopPricing:
 
         self.item_prices: Dict[ItemType, int] = {
             item: price_config.get_config_mandatory(item.name, int)
-            for item in self.shop_items
+            for item in SHOP_ITEMS
+            if item not in self.banned_items
         }
 
-    def get_items(self) -> List[Tuple[ItemType | str, int]]:
-        return self.market.get_items()
+    def get_items(self) -> List[Tuple[ItemType | str, int | None]]:
+        items: List[Tuple[ItemType | str, int | None]] = [
+            (item, self.market.item_prices.get(item)) for item in SHOP_ITEMS
+        ]
+        items.append((READY_ITEM, 0))
+        return items
 
     def on_shop_start(self) -> None:
         self.market.on_shop_start()

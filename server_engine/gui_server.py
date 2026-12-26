@@ -13,6 +13,7 @@ from dataclasses import asdict
 import yaml
 
 from common.config_reader import resource_path
+from common.item_dictionary import ItemType, get_item_name
 from common.logger import get_logger
 from common.player_constants import DEFAULT_DEATH_PENALTY
 from cfg.value_limits import ValueLimitError
@@ -20,7 +21,8 @@ from game_engine.session_parser import (
     COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer, parse_death_penalty,
 )
 from game_engine.shop_pricing import (
-    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+    MARKET_FIELDS, SHOP_ITEMS, MarketParameters, MarketType,
+    encode_banned_items, parse_banned_items, parse_market_increment,
 )
 from game_engine.spawn_points import SpawnType
 
@@ -1085,6 +1087,7 @@ class TkBomberServer(BomberServerBase):
             "starting_money": getattr(self.session, "starting_money", 500),
             "floating_market": self.session.floating_market,
             "market_increment": self.session.market_increment,
+            "banned_items": encode_banned_items(self.session.banned_items),
             **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
@@ -1116,6 +1119,8 @@ class TkBomberServer(BomberServerBase):
         )
         config.update(asdict(MarketParameters.from_config(config)))
         config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
+        if "banned_items" in config:
+            config["banned_items"] = encode_banned_items(parse_banned_items(config))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -1351,6 +1356,36 @@ class TkBomberServer(BomberServerBase):
         death_penalty_enabled.trace_add("write", update_death_penalty_visibility)
         update_death_penalty_visibility()
 
+        banned_items = set(parse_banned_items(self.session_config))
+
+        def open_banned_items() -> None:
+            dialog = tk.Toplevel(win)
+            dialog.title("Ban weapons")
+            dialog.transient(win)
+            rows = ttk.Frame(dialog, padding=16)
+            rows.pack(fill=tk.BOTH, expand=True)
+
+            def toggle(item: ItemType, button: ttk.Button) -> None:
+                banned_items.symmetric_difference_update({item})
+                button.configure(text="Unban" if item in banned_items else "Ban")
+
+            for index, item in enumerate(SHOP_ITEMS):
+                row, column = divmod(index, 2)
+                ttk.Label(rows, text=get_item_name(item)).grid(
+                    row=row, column=column * 2, padx=(12, 8), sticky="w"
+                )
+                button = ttk.Button(rows, text="Unban" if item in banned_items else "Ban")
+                button.configure(command=lambda item=item, button=button: toggle(item, button))
+                button.grid(row=row, column=column * 2 + 1, pady=2, sticky="ew")
+            ttk.Button(dialog, text="Done", command=dialog.destroy).pack(pady=(0, 12))
+            dialog.grab_set()
+            dialog.wait_window()
+            win.grab_set()
+
+        ttk.Button(form, text="Ban weapons", command=open_banned_items).grid(
+            row=12, column=1, sticky="w", pady=8
+        )
+
         form.columnconfigure(1, weight=1)
 
         maps_getter, maps_setter = self._build_maps_editor(
@@ -1377,6 +1412,7 @@ class TkBomberServer(BomberServerBase):
                 config = {
                     "starting_money": int(starting_money_var.get()),
                     "floating_market": markets[market_var.get()],
+                    "banned_items": encode_banned_items(banned_items),
                     **{key: value.get() for key, value in market_vars.items()},
                     "damage_multiplier": float(damage_multiplier_var.get()),
                     "speed_multiplier": float(speed_multiplier_var.get()),
@@ -1445,6 +1481,8 @@ class TkBomberServer(BomberServerBase):
                 return
 
             self.session_config = config
+            banned_items.clear()
+            banned_items.update(parse_banned_items(config))
 
             starting_money_var.set(str(config["starting_money"]))
             market_var.set(config["floating_market"].to_string())

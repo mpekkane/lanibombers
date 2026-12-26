@@ -12,6 +12,7 @@ from typing import Optional, Any
 import yaml
 
 from common.config_reader import resource_path
+from common.item_dictionary import ItemType, get_item_name
 from common.logger import get_logger
 from common.player_constants import DEFAULT_DEATH_PENALTY
 from cfg.value_limits import ValueLimitError
@@ -20,7 +21,8 @@ from game_engine.session_parser import (
     COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer, parse_death_penalty,
 )
 from game_engine.shop_pricing import (
-    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+    MARKET_FIELDS, SHOP_ITEMS, MarketParameters, MarketType,
+    encode_banned_items, parse_banned_items, parse_market_increment,
 )
 from game_engine.spawn_points import SpawnType
 
@@ -42,6 +44,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSplitter,
     QDialog,
+    QScrollArea,
     QComboBox,
     QSpinBox,
     QDoubleSpinBox,
@@ -539,8 +542,8 @@ class QtBomberServer(BomberServerBase):
         QPushButton#startBtn:hover {{ background: #15803d; }}
         QPushButton#sessionBtn {{ background: #2563eb; }}
         QPushButton#sessionBtn:hover {{ background: #1d4ed8; }}
-        QPushButton#quitBtn {{ background: #dc2626; }}
-        QPushButton#quitBtn:hover {{ background: #b91c1c; }}
+        QPushButton#quitBtn, QPushButton#banItem:checked {{ background: #dc2626; }}
+        QPushButton#quitBtn:hover, QPushButton#banItem:checked:hover {{ background: #b91c1c; }}
         QPushButton:disabled {{ background: #334155; color: #94a3b8; }}
         QPushButton#alertBtn {{
             min-width: {px(54)}px;
@@ -594,7 +597,8 @@ class QtBomberServer(BomberServerBase):
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ height: 0; width: 0; }}
 
         /* Dialogs */
-        QDialog {{ background: #0b1220; }}
+        QDialog, QScrollArea#bannedItemsScroll, QWidget#bannedItemsContent {{ background: #0b1220; }}
+        QScrollArea#bannedItemsScroll {{ border: none; }}
         QLabel {{ font-size: {px(15)}px; }}
         QLabel#dialogTitle {{ font-size: {px(22)}px; font-weight: 800; color: #f8fafc; }}
         QLabel#dialogHint {{ color: #6b7c99; font-size: {px(13)}px; }}
@@ -619,8 +623,8 @@ class QtBomberServer(BomberServerBase):
             background: #233048; color: #e5e9f0;
         }}
         QPushButton[kind="dialog"]:hover {{ background: #2d3c59; }}
-        QPushButton#primary {{ background: #16a34a; color: white; }}
-        QPushButton#primary:hover {{ background: #15803d; }}
+        QPushButton#primary, QPushButton#banItem:!checked {{ background: #16a34a; color: white; }}
+        QPushButton#primary:hover, QPushButton#banItem:!checked:hover {{ background: #15803d; }}
         QListWidget#maps {{
             background: #0b1322; border: 1px solid #1d2740; border-radius: {px(10)}px;
             padding: {px(6)}px; font-size: {px(14)}px;
@@ -815,6 +819,7 @@ class QtBomberServer(BomberServerBase):
             "starting_money": getattr(self.session, "starting_money", 500),
             "floating_market": self.session.floating_market,
             "market_increment": self.session.market_increment,
+            "banned_items": encode_banned_items(self.session.banned_items),
             **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
@@ -847,6 +852,8 @@ class QtBomberServer(BomberServerBase):
         )
         config.update(asdict(MarketParameters.from_config(config)))
         config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
+        if "banned_items" in config:
+            config["banned_items"] = encode_banned_items(parse_banned_items(config))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -1008,7 +1015,7 @@ def _make_dialog_button(text: str, primary: bool = False) -> QPushButton:
 class SessionEditorDialog(QDialog):
     """Edit session parameters and the map rotation."""
 
-    def __init__(self, server: "QtBomberServer", config: dict[str, Any], parent=None) -> None:
+    def __init__(self, server: QtBomberServer, config: dict[str, Any], parent=None) -> None:
         super().__init__(parent)
         self.server = server
         self.setWindowTitle("Session Setup")
@@ -1016,6 +1023,7 @@ class SessionEditorDialog(QDialog):
         self.resize(720, 760)
 
         config = server._normalize_session_config_dict(config)
+        self.banned_items = set(parse_banned_items(config))
         self.map_entries: list[dict[str, Any]] = [
             server._normalize_map_entry_for_editor(e) for e in config.get("maps", [])
         ]
@@ -1110,6 +1118,10 @@ class SessionEditorDialog(QDialog):
 
         self.market_type.currentIndexChanged.connect(update_market_visibility)
         update_market_visibility()
+
+        ban_weapons = _make_dialog_button("Ban weapons")
+        ban_weapons.clicked.connect(self._open_banned_items)
+        form.addRow(ban_weapons)
 
         form.addRow("Damage multiplier", self.damage)
         form.addRow("Speed multiplier", self.speed)
@@ -1278,6 +1290,37 @@ class SessionEditorDialog(QDialog):
 
     # --- collect / actions ---
 
+    def _open_banned_items(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Ban weapons")
+        dialog.resize(430, 560)
+        layout = QVBoxLayout(dialog)
+        scroll = QScrollArea()
+        scroll.setObjectName("bannedItemsScroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName("bannedItemsContent")
+        form = QFormLayout(content)
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+        close = _make_dialog_button("Done")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+
+        def toggle(item: ItemType, button: QPushButton, banned: bool) -> None:
+            self.banned_items.symmetric_difference_update({item})
+            button.setText("Unban" if banned else "Ban")
+
+        for item in SHOP_ITEMS:
+            banned = item in self.banned_items
+            button = _make_dialog_button("Unban" if banned else "Ban")
+            button.setObjectName("banItem")
+            button.setCheckable(True)
+            button.setChecked(banned)
+            button.toggled.connect(lambda banned, item=item, button=button: toggle(item, button, banned))
+            form.addRow(get_item_name(item) or item.name, button)
+        dialog.exec()
+
     def _load_market_inputs(self, config: dict[str, Any]) -> None:
         for key, widget in self.market_inputs.items():
             if isinstance(widget, QCheckBox):
@@ -1294,6 +1337,7 @@ class SessionEditorDialog(QDialog):
             config = {
                 "starting_money": int(self.money.value()),
                 "floating_market": MarketType(self.market_type.currentData()),
+                "banned_items": encode_banned_items(self.banned_items),
                 **{
                     key: widget.isChecked() if isinstance(widget, QCheckBox) else widget.value()
                     for key, widget in self.market_inputs.items()
@@ -1360,6 +1404,7 @@ class SessionEditorDialog(QDialog):
             self.market_type.findData(int(config["floating_market"]))
         )
         self._load_market_inputs(config)
+        self.banned_items = set(parse_banned_items(config))
         self.damage.setValue(float(config["damage_multiplier"]))
         self.speed.setValue(float(config["speed_multiplier"]))
         self.spawn.setCurrentText(config["spawn_type"].to_string())

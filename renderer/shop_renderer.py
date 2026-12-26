@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from common.bomb_dictionary import BombType
-from common.item_dictionary import ItemType, get_item_icon
+from common.item_dictionary import ItemType, READY_ITEM, get_item_icon
 from game_engine.render_state import ShopRenderState
 from game_engine.entities.player import Player
 from renderer.bitmap_text import BitmapText
@@ -58,7 +58,7 @@ class ShopView(arcade.View):
         self,
         get_state: Callable[[], ShopRenderState],
         client_player_name: str,
-        shop_items: List[Tuple[ItemType | str, int]],
+        shop_items: List[Tuple[ItemType | str, int | None]],
         cursor_positions: List[Tuple[UUID, ItemType | str]],
         next_map_tiles: np.ndarray,
         next_map_pickups: List[Pickup],
@@ -566,7 +566,12 @@ class ShopView(arcade.View):
                     icon_sprite.scale = self.zoom
                     icon_sprite.center_x = (card_left + 17 + 15) * self.zoom
                     icon_sprite.center_y = self.window.canvas_height - (card_top + 3 + 15) * self.zoom
+                    if price is None:
+                        icon_sprite.alpha = 165
                     self.card_icon_sprites.append(icon_sprite)
+
+                if item_type == READY_ITEM or price is None:
+                    continue
 
                 # Price text: centered in box (12,36)-(52,44) relative to card
                 price_text = str(price)

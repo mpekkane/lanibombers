@@ -108,6 +108,7 @@ class SessionSetup(arcade.Window):
         self.starting_money = 500
         self.floating_market = MarketType.STATIC
         self.market_values = {"market_increment": 1, **asdict(MarketParameters())}
+        self.banned_items_config = {}
         self.damage_multiplier = 1.0
         self.speed_multiplier = 1.0
         self.map_list = [{"file": self.map_files[0], "index": 0}]
@@ -932,6 +933,9 @@ class SessionSetup(arcade.Window):
         if not config:
             return
 
+        if "banned_items" in config:
+            self.banned_items_config = {"banned_items": config["banned_items"]}
+
         if "starting_money" in config:
             self.starting_money = config["starting_money"]
 
@@ -1026,6 +1030,7 @@ class SessionSetup(arcade.Window):
             "starting_money": self.starting_money,
             "floating_market": int(self.floating_market),
             **self.market_values,
+            **self.banned_items_config,
             "damage_multiplier": self.damage_multiplier,
             "speed_multiplier": self.speed_multiplier,
             "spawn_type": int(self.spawn_type),

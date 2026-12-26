@@ -10,11 +10,10 @@ from dataclasses import dataclass
 import pickle
 import numpy as np
 from game_engine.clock import Clock
-from typing import ClassVar, Dict, Type, Iterable, List, Tuple, Union
+from typing import ClassVar, Dict, Type, Iterable, List, Tuple
 from game_engine.agent_state import Action
 from game_engine.entities import Pickup, Bomb, DynamicEntity, Player, BombType
 from game_engine.render_state import RenderState
-from common.item_dictionary import PowerupType
 from game_engine.shop import Shop
 from game_engine.shop_pricing import MarketType
 from game_engine.session_parser import SessionPlayer
@@ -494,7 +493,7 @@ class ShopState(Message):
     players: List[SessionPlayer]
     state: List[Tuple[str, bool]]
     market_type: MarketType
-    items: List[Tuple[Union[BombType, PowerupType], int]]
+    items: List[Tuple[ItemType | str, int | None]]
     cursor_positions: List[Tuple[UUID, ItemType | str]]
     running: bool
 

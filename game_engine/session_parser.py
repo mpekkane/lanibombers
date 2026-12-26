@@ -1,8 +1,9 @@
 from __future__ import annotations
-from game_engine.shop_pricing import MarketParameters, MarketType, parse_market_increment
+from game_engine.shop_pricing import MarketParameters, MarketType, parse_banned_items, parse_market_increment
 from enum import IntEnum
 from typing import List, Tuple, Dict
 from common.config_reader import ConfigReader
+from common.item_dictionary import ItemType
 from game_engine.entities import Player
 from uuid import UUID, uuid4
 from game_engine.entities import BombType, ToolType
@@ -140,6 +141,7 @@ class Session:
         market_increment: int = 1,
         market_parameters: MarketParameters = MarketParameters(),
         death_penalty: float | None = DEFAULT_DEATH_PENALTY,
+        banned_items: frozenset[ItemType] = frozenset(),
     ) -> None:
         if len(maps) > limits.ROUNDS_MAX:
             raise limits.ValueLimitError(f"A session cannot exceed {limits.ROUNDS_MAX} rounds")
@@ -152,6 +154,7 @@ class Session:
         self.floating_market = floating_market
         self.market_increment = market_increment
         self.market_parameters = market_parameters
+        self.banned_items = banned_items
         self.damage_multiplier = damage_multiplier
         self.speed_multiplier = speed_multiplier
         self.spawn_type = spawn_type
@@ -259,6 +262,7 @@ class Session:
             base_dig_power,
             market_parameters=MarketParameters.from_config(config.config),
             market_increment=config.get_config_def("market_increment", parse_market_increment, 1),
+            banned_items=parse_banned_items(config.config),
             scoring_type=scoring_type,
             weight_survival=config.get_config_def("weight_survival", float, 1.0),
             weight_kill=config.get_config_def("weight_kill", float, 1.0),

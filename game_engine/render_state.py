@@ -1,12 +1,12 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import List, Tuple, Union
+from typing import List, Tuple
 from uuid import UUID
 import numpy as np
 from common.item_dictionary import ItemType
 from game_engine.entities import DynamicEntity, Pickup, Bomb, Player
-from common.bomb_dictionary import BombType
-from common.item_dictionary import PowerupType
 
 
 class ExplosionVisual(IntEnum):
@@ -51,7 +51,5 @@ class ShopRenderState:
     renderState: RenderState
     completed: bool
     cursor_positions: List[Tuple[UUID, ItemType | str]] = field(default_factory=list)
-    items: List[Tuple[Union[BombType, PowerupType, str], int]] = field(
-        default_factory=list
-    )
+    items: List[Tuple[ItemType | str, int | None]] = field(default_factory=list)
     ready: List[Tuple[str, bool]] = field(default_factory=list)  # (name, ready)

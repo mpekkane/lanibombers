@@ -28,12 +28,13 @@ class Shop:
         market_type: MarketType,
         market_increment: int = 1,
         market_parameters: MarketParameters = MarketParameters(),
+        banned_items: frozenset[ItemType] = frozenset(),
     ) -> None:
         self.players = players
         self.log = get_logger()
         self.market_type = market_type
 
-        self.pricing = ShopPricing(market_type, market_increment, market_parameters)
+        self.pricing = ShopPricing(market_type, market_increment, market_parameters, banned_items)
         self.items = self.pricing.get_items()
 
         self.COLS = 4
@@ -217,7 +218,7 @@ class Shop:
     def purchase(self, item_index: int, player_name: str) -> bool:
         item, price = self.items[item_index]
         client_player = self.get_player(player_name)
-        if client_player is None:
+        if client_player is None or price is None:
             return False
 
         # Ready button is special
@@ -258,7 +259,7 @@ class Shop:
     def sell(self, item_index: int, player_name: str) -> bool:
         item, price = self.items[item_index]
         client_player = self.get_player(player_name)
-        if client_player is None:
+        if client_player is None or price is None:
             return False
 
         # Ready button is special
@@ -280,7 +281,7 @@ class Shop:
         if client_player.money + price > limits.MONEY_MAX:
             preview = deepcopy(self.pricing.market)
             preview.sell(item)
-            _, sale_price = preview.get_items()[item_index]
+            sale_price = preview.item_prices[item]
             if client_player.money + sale_price > limits.MONEY_MAX:
                 self.log.warning("Skipped sale for %s: balance out of range", player_name)
                 return False
@@ -294,8 +295,7 @@ class Shop:
 
         self.pricing.sell(item)
         self.items = self.pricing.get_items()
-        _, price = self.items[item_index]
-        client_player.money += price
+        client_player.money += self.pricing.market.item_prices[item]
         return True
 
     def apply_powerup(self, player: SessionPlayer, item: PowerupType) -> bool:
