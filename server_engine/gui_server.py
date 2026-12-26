@@ -1525,20 +1525,14 @@ class TkBomberServer(BomberServerBase):
         """
         Discover available map files for the Tk session editor.
 
-        Mirrors session_setup.py:
-            - assets/maps/*.MNE
-            - assets/maps/*.MNL
-            - plus RANDOM
+        Random Map comes first, followed by .MNE and .MNL files.
         """
         maps_dir = resource_path("assets/maps")
 
         files = sorted(p.name for p in maps_dir.glob("*.MNE"))
         files.extend(sorted(p.name for p in maps_dir.glob("*.MNL")))
 
-        if "RANDOM" not in files:
-            files.append("RANDOM")
-
-        return files
+        return ["RANDOM", *files]
 
     def _map_display_name(self, file_name: str) -> str:
         if file_name == "RANDOM":
@@ -1647,8 +1641,6 @@ class TkBomberServer(BomberServerBase):
             return None
 
         map_files = self._discover_map_files_for_editor()
-        if "RANDOM" not in map_files:
-            map_files.append("RANDOM")
 
         result: dict[str, Optional[dict[str, Any]]] = {"entry": None}
 
@@ -1694,6 +1686,7 @@ class TkBomberServer(BomberServerBase):
             values=[file_to_map_name[name] for name in map_files],
             state="readonly",
             width=30,
+            height=10,
             font=self.base_font,
         )
         map_combo.grid(row=0, column=1, sticky="ew", pady=8)

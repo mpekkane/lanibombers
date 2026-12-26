@@ -863,9 +863,7 @@ class QtBomberServer(BomberServerBase):
         maps_dir = resource_path("assets/maps")
         files = sorted(p.name for p in maps_dir.glob("*.MNE"))
         files.extend(sorted(p.name for p in maps_dir.glob("*.MNL")))
-        if "RANDOM" not in files:
-            files.append("RANDOM")
-        return files
+        return ["RANDOM", *files]
 
     def _map_display_name(self, file_name: str) -> str:
         if file_name == "RANDOM":
@@ -1368,8 +1366,6 @@ class MapEditorDialog(QDialog):
         self.resize(560, 620)
 
         map_files = server._discover_map_files_for_editor()
-        if "RANDOM" not in map_files:
-            map_files.append("RANDOM")
         self._files = map_files
 
         current_file = str(entry.get("file", "RANDOM"))
@@ -1388,6 +1384,8 @@ class MapEditorDialog(QDialog):
         top.setHorizontalSpacing(18)
         top.setVerticalSpacing(12)
         self.map_combo = QComboBox()
+        self.map_combo.setStyleSheet("QComboBox { combobox-popup: 0; }")
+        self.map_combo.setMaxVisibleItems(10)
         for name in map_files:
             self.map_combo.addItem(server._map_display_name(name), userData=name)
         self.map_combo.setCurrentIndex(map_files.index(current_file))
