@@ -188,4 +188,5 @@ TOOL_TILES = {
     144: 'bigpick',
     145: 'drill',
     109: 'medpack',
+    CRATE_ID: 'crate',
 }
