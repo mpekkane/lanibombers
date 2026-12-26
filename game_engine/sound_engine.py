@@ -76,22 +76,22 @@ class SoundEngine:
     def shop(self) -> None:
         if not self._music_enabled:
             return
-        if self._game_playback is not None:
-            arcade.stop_sound(self._game_playback)
         if self._shop_playback is None:
+            self.stop_music()
             self._shop_playback = self._play_music(self._shop_music, loop=True)
 
     def game(self) -> None:
         if not self._music_enabled:
             return
-        if self._shop_playback is not None:
-            arcade.stop_sound(self._shop_playback)
+        self.stop_music()
         song = random.choice(self._game_music)
-        self._game_playback = self._play_music(song)
+        playback = self._play_music(song)
+        self._game_playback = playback
 
-        @self._game_playback.event
+        @playback.event
         def on_player_eos():
-            self.game()
+            if self._game_playback is playback:
+                self.game()
 
     def scoreboard(self) -> None:
         player = self._play_fx(self._win_sound)
@@ -101,14 +101,18 @@ class SoundEngine:
             self.shop()
 
     def stop_music(self) -> None:
-        if self._game_playback is not None:
-            arcade.stop_sound(self._game_playback)
-        if self._shop_playback is not None:
-            arcade.stop_sound(self._shop_playback)
+        playbacks = (self._game_playback, self._shop_playback)
+        self._game_playback = self._shop_playback = None
+        for playback in playbacks:
+            if playback is not None:
+                arcade.stop_sound(playback)
+                self._playbacks.remove(playback)
 
     def stop_all(self) -> None:
+        self.stop_music()
         for playback in self._playbacks:
             arcade.stop_sound(playback)
+        self._playbacks.clear()
 
     def treasure(self) -> None:
         self._play_fx(self._treasure_sound)
