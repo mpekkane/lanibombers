@@ -7,6 +7,11 @@ import textwrap
 from pathlib import Path
 from typing import Any, Optional
 
+from common.logger import read_log_tail
+from game_engine.session_parser import SessionPlayer
+from game_engine.state_machine import ServerState
+from network_stack.shared.web_utils import get_local_ip
+
 
 class CursesBomberServer(BomberServerBase):
     """
@@ -23,9 +28,14 @@ class CursesBomberServer(BomberServerBase):
         LOBBY:
             S / Y / Enter : start game, if players exist
             Q             : stop server
+            A             : toggle Red Alert
 
         SHOP/GAME/END:
             Q             : stop server
+
+        While connected:
+            Up / Down     : select player or spectator
+            K             : kick selected player or spectator
     """
 
     def __init__(
@@ -38,6 +48,10 @@ class CursesBomberServer(BomberServerBase):
         use_lights: bool = False,
     ) -> None:
         self.log_path = Path(log_path)
+        self._server_ip = "-"
+        self._player_rows: list[SessionPlayer] = []
+        self._selected_player: SessionPlayer | None = None
+        self._status_message = ""
 
         self.stdscr: Optional[Any] = None
         self._quit_requested = False
@@ -62,6 +76,7 @@ class CursesBomberServer(BomberServerBase):
     ##################
 
     def ui_start(self) -> None:
+        self._server_ip = get_local_ip()
         self.stdscr = curses.initscr()
         curses.noecho()
         curses.cbreak()
@@ -121,25 +136,6 @@ class CursesBomberServer(BomberServerBase):
         return
 
     ##################
-    # log file reader
-    ##################
-
-    def _read_log_tail(self, max_lines: int) -> list[str]:
-        if max_lines <= 0:
-            return []
-
-        if not self.log_path.exists():
-            return [f"No log file: {self.log_path}"]
-
-        try:
-            with self.log_path.open("r", encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
-        except OSError as exc:
-            return [f"Could not read log file: {exc}"]
-
-        return [line.rstrip("\n") for line in lines[-max_lines:]]
-
-    ##################
     # input
     ##################
 
@@ -156,6 +152,7 @@ class CursesBomberServer(BomberServerBase):
             state = self.state_machine.get_state()
 
             if key in (ord("q"), ord("Q")):
+                self._status_message = ""
                 if state.name == "STOPPED":
                     self._quit_requested = True
                 else:
@@ -164,7 +161,32 @@ class CursesBomberServer(BomberServerBase):
 
             if key in (ord("s"), ord("S"), ord("y"), ord("Y"), 10, 13):
                 if state.name in ("STOPPED", "LOBBY"):
+                    self._status_message = ""
                     self._start_requested = True
+            elif key in (ord("a"), ord("A")) and state == ServerState.LOBBY:
+                self.toggle_lobby_alert()
+            elif key in (curses.KEY_UP, curses.KEY_DOWN) and self._player_rows:
+                rows = self._player_rows
+                selected = self._selected_player
+                index = 0
+                if selected is not None and selected in rows:
+                    offset = -1 if key == curses.KEY_UP else 1
+                    index = rows.index(selected) + offset
+                self._selected_player = rows[max(0, min(index, len(rows) - 1))]
+                self._status_message = ""
+            elif key in (ord("k"), ord("K")):
+                self._kick_selected_player()
+
+    def _kick_selected_player(self) -> None:
+        player = self._selected_player
+        if player is None:
+            self._status_message = "Use Up/Down to select a player."
+        elif self.kick_player(player):
+            self._status_message = f"Kick requested for {player.name}"
+            self._selected_player = None
+        else:
+            self._status_message = f"{player.name} is no longer connected."
+            self._selected_player = None
 
     ##################
     # drawing helpers
@@ -225,25 +247,26 @@ class CursesBomberServer(BomberServerBase):
 
         state = self.state_machine.get_state()
         height, width = stdscr.getmaxyx()
-
-        if height < 12 or width < 40:
+        if height < 16 or width < 40:
+            self._player_rows = []
+            self._selected_player = None
             self._safe_addstr(stdscr, 0, 0, "Terminal too small")
             stdscr.refresh()
             return
 
+        players, spectators = self.get_player_roster()
+        self._player_rows = players + spectators
+        if self._selected_player not in self._player_rows:
+            self._selected_player = None
+
         status_y = 3
-        players_y = 10
+        players_y = 9
         footer_height = 4
+        footer_y = height - footer_height
 
-        max_players_section_height = 18
-        desired_top_end = players_y + max_players_section_height
-        max_top_end = max(players_y + 4, height // 2)
-        top_end = min(desired_top_end, max_top_end)
-
-        log_y = min(top_end + 1, height - footer_height - 6)
-        log_y = max(players_y + 4, log_y)
-
-        log_height = max(4, height - log_y - footer_height)
+        log_y = min(players_y + 18, max(players_y + 4, height // 2))
+        if log_y + 3 > footer_y:
+            log_y = footer_y
 
         title_attr = self._color(1) | curses.A_BOLD
         self._safe_addstr_attr(
@@ -260,41 +283,39 @@ class CursesBomberServer(BomberServerBase):
         self._safe_addstr_attr(stdscr, status_y, 17, state.name, state_attr)
 
         self._safe_addstr(
-            stdscr, status_y + 1, 0, f"Players        : {len(self.players)}"
+            stdscr, status_y + 1, 0,
+            f"Connected      : {len(self._player_rows)} ({len(spectators)} spectating)",
         )
         self._safe_addstr(
             stdscr, status_y + 2, 0, f"Rounds left    : {self.rounds_left}"
         )
         self._safe_addstr(
-            stdscr, status_y + 3, 0, f"Ping count     : {self.ping_count}"
+            stdscr, status_y + 3, 0, f"Server IP      : {self._server_ip}"
         )
+        avg_ping = f"{self.average_ping / 1e6:.2f} ms" if self.average_ping >= 0 else "-"
         self._safe_addstr(
-            stdscr, status_y + 4, 0, f"Pong count     : {self.pong_count}"
+            stdscr, status_y + 4, 0, f"Ping / Pong    : {self.ping_count}/{self.pong_count} ({avg_ping})"
         )
-
-        if self.average_ping >= 0:
-            avg_ms = self.average_ping / 1e6
-            self._safe_addstr(
-                stdscr, status_y + 5, 0, f"Average ping   : {avg_ms:.2f} ms"
-            )
-        else:
-            self._safe_addstr(stdscr, status_y + 5, 0, "Average ping   : -")
+        if state == ServerState.LOBBY:
+            alert = "on" if self.lobby_alert else "off"
+            self._safe_addstr(stdscr, status_y + 5, 0, f"Red Alert      : {alert}")
 
         self._draw_players(
             stdscr=stdscr,
             y=players_y,
-            x=0,
-            max_y=log_y - 2,
+            max_y=log_y - 1,
             width=width - 1,
+            active_count=len(players),
         )
 
-        self._draw_log_file(
-            stdscr=stdscr,
-            y=log_y,
-            x=0,
-            height=log_height,
-            width=width - 1,
-        )
+        if log_y < footer_y:
+            self._draw_log_file(
+                stdscr=stdscr,
+                y=log_y,
+                x=0,
+                height=footer_y - log_y,
+                width=width - 1,
+            )
 
         self._draw_footer(stdscr, height, width)
 
@@ -304,43 +325,38 @@ class CursesBomberServer(BomberServerBase):
         self,
         stdscr: Any,
         y: int,
-        x: int,
         max_y: int,
         width: int,
+        active_count: int,
     ) -> None:
         title_attr = self._color(1) | curses.A_BOLD
 
-        self._safe_addstr_attr(stdscr, y, x, "Players", title_attr)
-        self._safe_addstr(stdscr, y + 1, x, "-" * min(60, max(0, width - 1)))
+        self._safe_addstr_attr(stdscr, y, 0, "Players / Scoreboard", title_attr)
+        self._safe_addstr(stdscr, y + 1, 0, "-" * min(60, max(0, width - 1)))
 
         first_row = y + 2
 
         if first_row > max_y:
             return
 
-        if not self.players:
-            self._safe_addstr(stdscr, first_row, x, "No players connected")
+        rows = self._player_rows
+        if not rows:
+            self._safe_addstr(stdscr, first_row, 0, "No players connected")
             return
 
-        max_player_rows = max(0, max_y - first_row + 1)
-        max_player_rows = min(max_player_rows, 16)
+        visible_count = max_y - first_row + 1
+        first_index = 0
+        if self._selected_player is not None:
+            selected_index = rows.index(self._selected_player)
+            first_index = max(0, selected_index - visible_count + 1)
 
-        for i, player in enumerate(self.players[:max_player_rows]):
-            line = (
-                f"{i + 1:>2}. "
-                f"{player.name:<18} "
-                f"score={player.score:<4} "
-                f"money={player.money:<4}"
-            )
-            self._safe_addstr(stdscr, first_row + i, x, line)
-
-        if len(self.players) > max_player_rows and max_player_rows > 0:
-            self._safe_addstr(
-                stdscr,
-                first_row + max_player_rows - 1,
-                x,
-                f"... and {len(self.players) - max_player_rows + 1} more",
-            )
+        for index, player in enumerate(rows[first_index:first_index + visible_count], first_index):
+            if index < active_count:
+                line = f"{index + 1:>2}. {player.name:<18} score={player.score:<4} money={player.money:<4}"
+            else:
+                line = f"    {player.name:<18} spectating"
+            attr = curses.A_REVERSE if player is self._selected_player else curses.A_NORMAL
+            self._safe_addstr_attr(stdscr, first_row + index - first_index, 0, line, attr)
 
     def _wrap_lines(self, lines: list[str], width: int) -> list[str]:
         if width <= 1:
@@ -407,7 +423,7 @@ class CursesBomberServer(BomberServerBase):
         width: int,
     ) -> None:
         max_lines = max(20, height * 2)
-        lines = self._read_log_tail(max_lines)
+        lines = read_log_tail(self.log_path, max_lines)
 
         self._draw_panel(
             stdscr=stdscr,
@@ -421,52 +437,25 @@ class CursesBomberServer(BomberServerBase):
         )
 
     def _draw_footer(self, stdscr: Any, height: int, width: int) -> None:
-        footer_y = max(0, height - 3)
+        footer_y = height - 4
+        self._safe_addstr(stdscr, footer_y, 0, "-" * min(60, width - 1))
 
-        self._safe_addstr(stdscr, footer_y - 1, 0, "")
-        self._safe_addstr(stdscr, footer_y, 0, "-" * min(60, max(0, width - 1)))
+        state = self.state
+        if state == ServerState.STOPPED:
+            controls = "S/Enter: start server   Q: quit"
+        elif state == ServerState.LOBBY:
+            if self.players:
+                controls = "S/Enter: start game   Q: stop server"
+            else:
+                controls = "Waiting for players   Q: stop server"
+        else:
+            controls = "Q: stop server"
 
         cmd_attr = self._color(2) | curses.A_BOLD
-        quit_attr = self._color(4) | curses.A_BOLD
+        self._safe_addstr_attr(stdscr, footer_y + 1, 0, controls, cmd_attr)
 
-        state = self.state_machine.get_state()
-
-        if state.name == "STOPPED":
-            self._safe_addstr_attr(stdscr, footer_y + 1, 0, "S / Y / Enter", cmd_attr)
-            self._safe_addstr(stdscr, footer_y + 1, 13, ": start server    ")
-            self._safe_addstr_attr(stdscr, footer_y + 1, 33, "Q", quit_attr)
-            self._safe_addstr(stdscr, footer_y + 1, 34, ": quit")
-
-        elif state.name == "LOBBY":
-            if len(self.players) > 0:
-                self._safe_addstr_attr(
-                    stdscr, footer_y + 1, 0, "S / Y / Enter", cmd_attr
-                )
-                self._safe_addstr(stdscr, footer_y + 1, 13, ": start game    ")
-                self._safe_addstr_attr(stdscr, footer_y + 1, 32, "Q", quit_attr)
-                self._safe_addstr(stdscr, footer_y + 1, 33, ": stop server")
-            else:
-                self._safe_addstr(
-                    stdscr, footer_y + 1, 0, "Waiting for players...       "
-                )
-                self._safe_addstr_attr(stdscr, footer_y + 1, 32, "Q", quit_attr)
-                self._safe_addstr(stdscr, footer_y + 1, 33, ": stop server")
-
-        elif state.name == "SHOP":
-            self._safe_addstr(stdscr, footer_y + 1, 0, "Shop running...              ")
-            self._safe_addstr_attr(stdscr, footer_y + 1, 32, "Q", quit_attr)
-            self._safe_addstr(stdscr, footer_y + 1, 33, ": stop server")
-
-        elif state.name == "GAME":
-            self._safe_addstr(stdscr, footer_y + 1, 0, "Game running...              ")
-            self._safe_addstr_attr(stdscr, footer_y + 1, 32, "Q", quit_attr)
-            self._safe_addstr(stdscr, footer_y + 1, 33, ": stop server")
-
-        elif state.name == "END":
-            self._safe_addstr(stdscr, footer_y + 1, 0, "Session ending...            ")
-            self._safe_addstr_attr(stdscr, footer_y + 1, 32, "Q", quit_attr)
-            self._safe_addstr(stdscr, footer_y + 1, 33, ": stop server")
-
-        else:
-            self._safe_addstr_attr(stdscr, footer_y + 1, 0, "Q", quit_attr)
-            self._safe_addstr(stdscr, footer_y + 1, 1, ": quit")
+        actions = "A: Red Alert   " if state == ServerState.LOBBY else ""
+        if self._player_rows:
+            actions += "Up/Down: select   K: kick"
+        self._safe_addstr(stdscr, footer_y + 2, 0, actions)
+        self._safe_addstr(stdscr, footer_y + 3, 0, self._status_message)

@@ -838,6 +838,11 @@ class BomberServerBase:
         rows.sort(key=lambda row: row[1], reverse=True)
         return rows
 
+    def get_player_roster(self) -> tuple[list[SessionPlayer], list[SessionPlayer]]:
+        with self._admission_lock:
+            players = sorted(self.players, key=lambda player: player.score, reverse=True)
+            return players, list(self.pending_players.values())
+
     def kick_player(self, player: SessionPlayer) -> bool:
         with self._admission_lock:
             connected = (
