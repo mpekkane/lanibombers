@@ -17,6 +17,10 @@ from game_engine.input_queue import InputCommand
 from game_engine.movement import DIRECTION_VECTORS
 
 from test_scripts.movement_harness import World
+from test_scripts.movement_reference import PUSH_TIME
+
+PUSHED = 1.0 + PUSH_TIME        # time of the push event when pushing starts at 1.0
+MID_PUSH = 1.0 + PUSH_TIME / 2
 
 
 class OrderedRng:
@@ -73,7 +77,7 @@ def test_boulder_can_be_pushed_onto_a_grenade(monkeypatch):
     w.engine.monsters.append(grenade)
     w.engine.movement.start_grenade(grenade, 0.0)
     w.command(p, Action.RIGHT, at=0.0)
-    w.run_until(3.0)
+    w.run_until(PUSHED)
     assert w.tile(4, 1).is_boulder()
 
 
@@ -229,10 +233,10 @@ def test_push_turn_and_turn_back_restarts_push_time(monkeypatch):
     w = World(monkeypatch, ["#######", "#P.B..#", "#######"])
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
-    w.command(p, Action.UP, at=2.0)
+    w.command(p, Action.UP, at=MID_PUSH)
     assert p.state == EntityState.IDLE
     w.command(p, Action.RIGHT, at=2.5)
-    assert w.movement_event(p).trigger_at == 4.5
+    assert w.movement_event(p).trigger_at == 2.5 + PUSH_TIME
 
 
 @pytest.mark.parametrize("rows,state", [

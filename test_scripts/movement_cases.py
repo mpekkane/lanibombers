@@ -41,7 +41,7 @@ T0 = 10.0            # time of a command input
 ENTERED_AT = 9.0     # entry time when the actor entered at a boundary event
 SPEED = 1.0
 DIG_POWER = {"player": 4, "monster": 1}
-PUSH_POWER = 0.25    # DynamicEntity.push_power()
+PUSH_POWER = 0.6     # DynamicEntity.push_power()
 
 VEC: Dict[Direction, Vec] = {
     Direction.UP: (0, -1),
