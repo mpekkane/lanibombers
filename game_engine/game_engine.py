@@ -4,6 +4,7 @@ from typing import (
     Any,
     Optional,
     List,
+    Set,
     Dict,
     Tuple,
     TYPE_CHECKING,
@@ -46,6 +47,7 @@ from game_engine.entities.bomb import Bomb, BombType, BombState
 from common.bomb_dictionary import (
     GRASSHOPPER_CONFIG,
     FLAME_BARREL_CONFIG,
+    FLAME_SPREAD_INTERVAL,
     CRACKER_BARREL_CONFIG,
     FLAMETHROWER_CONFIG,
     FIRE_EXTINGUISHER_CONFIG,
@@ -59,7 +61,6 @@ from game_engine.entities.explosion import (
     NukeExplosion,
     SmallCrossExplosion,
     BigCrossExplosion,
-    DirectedFlameExplosion,
 )
 from game_engine.events.event import Event, ResolveFlags, MoveEvent
 from game_engine.movement import MovementSystem, MOVEMENT_EVENT_TYPES
@@ -92,6 +93,12 @@ EXPLOSION_MAP = {
     ExplosionType.BIG_CROSS: BigCrossExplosion(),
 }
 from game_engine.events.event_resolver import EventResolver
+from game_engine.flame_spread import (
+    DIRECTION_VECTORS,
+    Flame,
+    FlameWave,
+    calculate_flame_rings,
+)
 from game_engine.input_queue import InputCommand, InputQueue
 from game_engine.monster_controller import MonsterController
 from game_engine.render_state import ExplosionVisual, RenderState, SoundType
@@ -150,6 +157,8 @@ class GameEngine:
             [Tile() for _ in range(width)] for _ in range(height)
         ]
         self.explosions = np.zeros((self.height, self.width), dtype=np.uint8)
+        # Flame rings that still burn whoever enters them: (burns until, ring)
+        self.burning_waves: List[Tuple[float, FlameWave]] = []
         self.players: List[Player] = []
         self.player_death_times: List[Tuple[UUID, str, float]] = []
         self.player_kills: Dict[UUID, int] = {}
@@ -573,29 +582,39 @@ class GameEngine:
                     other_bomb, "explode", delay, now
                 )
 
-    def _damage_entities_in_area(self, damage_array: np.ndarray, planter: UUID) -> None:
+    def _damage_entities_in_area(
+        self,
+        damage_array: np.ndarray,
+        planter: UUID,
+        already_hit: Optional[Set[UUID]] = None,
+    ) -> None:
         """Damage players, monsters, and pickups in the affected area.
 
         Args:
             damage_array: Numeric numpy array where values indicate damage per tile.
+            already_hit: Ids of players and monsters to skip. Those hit now are added.
         """
+        if already_hit is None:
+            already_hit = set()
         for player in self.players:
-            if player.state == EntityState.DEAD:
+            if player.state == EntityState.DEAD or player.id in already_hit:
                 continue
             px, py = self.movement.current_tile(player)
             dmg = damage_array[py, px]
             if dmg > 0:
+                already_hit.add(player.id)
                 player_died = player.take_damage(int(dmg))
                 if player_died:
                     self._player_death(player, planter)
 
         for monster in self.monsters:
-            if monster.state == EntityState.DEAD:
+            if monster.state == EntityState.DEAD or monster.id in already_hit:
                 continue
             mx, my = self.movement.current_tile(monster)
             if 0 <= mx < self.width and 0 <= my < self.height:
                 dmg = damage_array[my, mx]
                 if dmg > 0:
+                    already_hit.add(monster.id)
                     died = monster.take_damage(int(dmg))
                     if died:
                         self._monster_death(monster, planter)
@@ -682,6 +701,8 @@ class GameEngine:
             self.movement.resolve(target, event, event.trigger_at)
         elif isinstance(target, _BioslimeTick) and event.event_type == "bioslime_tick":
             self._bioslime_tick(event.trigger_at)
+        elif isinstance(target, FlameWave) and event.event_type == "flame":
+            self._resolve_flame_wave(target, event.trigger_at)
 
         # send renderstate — use event's logical time for consistent interpolation
         if self.state_callback:
@@ -981,91 +1002,121 @@ class GameEngine:
             self.bombs.remove(bomb)
 
     def _resolve_flamethrower(self, bomb: Bomb, now: float = 0.0) -> None:
-        """Resolve FLAMETHROWER - 90-degree cone flame in player's facing direction."""
+        """Resolve FLAMETHROWER - flame cone in player's facing direction."""
         cfg = FLAMETHROWER_CONFIG
         direction = bomb.direction if bomb.direction is not None else Direction.DOWN
-
-        # Create directed flame explosion
-        directed_flame = DirectedFlameExplosion(
-            direction=direction,
-            max_distance=cfg["max_distance"],
-            base_damage=cfg["damage"],
+        self._start_flame(
+            Flame(bomb, damage=cfg["damage"]), cfg["max_distance"], direction, now
         )
-
-        # Get walkable map
-        solid_map = get_solid_map(self.tiles, self.height, self.width)
-        walkable_map = ~solid_map
-
-        # Calculate affected area
-        final_mask = directed_flame.calculate_area(
-            bomb.x, bomb.y, walkable_map, flood_fill
-        )
-
-        # Apply damage to tiles in the final mask
-        for y in range(self.height):
-            for x in range(self.width):
-                if final_mask[y, x]:
-                    tile = self.get_tile(x, y)
-                    if tile:
-                        tile.take_damage(cfg["damage"])
-                        # Mark explosion visual
-                        if not tile.solid:
-                            self.explosions[y, x] = 1
-
-        # Trigger any bombs in the affected area
-        self._trigger_bombs_in_area(bomb, final_mask, now=now)
-
-        # Damage players, monsters, and pickups
-        self._damage_entities_in_area(final_mask * cfg["damage"], bomb.owner_id)
-
         self.queue_sound(SoundType.EXPLOSION)
+
+    def _resolve_fire_extinguisher(self, bomb: Bomb, now: float = 0.0) -> None:
+        """Resolve FIRE_EXTINGUISHER - smoke cone that defuses bombs."""
+        cfg = FIRE_EXTINGUISHER_CONFIG
+        direction = bomb.direction if bomb.direction is not None else Direction.DOWN
+        self._start_flame(
+            Flame(bomb, extinguisher=True), cfg["max_distance"], direction, now
+        )
+
+    def _start_flame(
+        self,
+        flame: Flame,
+        max_distance: int,
+        direction: Optional[Direction],
+        now: float,
+    ) -> None:
+        """Burn the first ring of a flame and queue the rest as events."""
+        bomb = flame.source
+        walkable = ~get_solid_map(self.tiles, self.height, self.width)
+        rings = calculate_flame_rings(
+            walkable, (bomb.x, bomb.y), max_distance, direction
+        )
+        for i, mask in enumerate(rings):
+            wave = FlameWave(flame, mask)
+            if direction is not None:
+                dx, dy = DIRECTION_VECTORS[direction]
+                ahead = (bomb.x + dx * (i + 1), bomb.y + dy * (i + 1))
+                if self.get_tile(*ahead) is not None and mask[ahead[1], ahead[0]]:
+                    wave.shooter_safe_tile = ahead
+            if i == 0:
+                self._resolve_flame_wave(wave, now)
+                continue
+            self.event_resolver.schedule_event(
+                Event(
+                    trigger_at=now + i * FLAME_SPREAD_INTERVAL,
+                    target=wave,
+                    event_type="flame",
+                )
+            )
 
         # Remove bomb from list
         if bomb in self.bombs:
             self.bombs.remove(bomb)
 
-    def _resolve_fire_extinguisher(self, bomb: Bomb, now: float = 0.0) -> None:
-        """Resolve FIRE_EXTINGUISHER - 90-degree cone that defuses bombs."""
-        cfg = FIRE_EXTINGUISHER_CONFIG
-        direction = bomb.direction if bomb.direction is not None else Direction.DOWN
-
-        # Create directed flame explosion (reuse the cone calculation)
-        directed_flame = DirectedFlameExplosion(
-            direction=direction, max_distance=cfg["max_distance"]
+    def _resolve_flame_wave(self, wave: FlameWave, now: float) -> None:
+        """Apply one ring of a flame to the tiles, bombs and entities in it."""
+        flame = wave.flame
+        visual = (
+            ExplosionVisual.EXTINGUISHER
+            if flame.extinguisher
+            else ExplosionVisual.EXPLOSION
         )
+        for y, x in np.argwhere(wave.mask):
+            tile = self.tiles[y][x]
+            if not flame.extinguisher:
+                tile.take_damage(flame.damage)
+            if not tile.solid:
+                self.explosions[y, x] = visual
 
-        # Get walkable map
-        solid_map = get_solid_map(self.tiles, self.height, self.width)
-        walkable_map = ~solid_map
+        if flame.extinguisher:
+            self._defuse_bombs_in_area(flame.source, wave.mask, now)
+            return
 
-        # Calculate affected area
-        final_mask = directed_flame.calculate_area(
-            bomb.x, bomb.y, walkable_map, flood_fill
+        self._trigger_bombs_in_area(flame.source, wave.mask, now=now)
+        spared = {
+            p.id for p in self.players if wave.spares(p.id, self.movement.current_tile(p))
+        }
+        hit = flame.hit | spared
+        self._damage_entities_in_area(
+            wave.mask * flame.damage, flame.source.owner_id, already_hit=hit
         )
+        flame.hit |= hit - spared
+        self.burning_waves.append((now + FLAME_SPREAD_INTERVAL, wave))
 
-        # Defuse any bombs in the final mask area
+    def burn_in_flames(self, actor: DynamicEntity, now: float) -> None:
+        """Damage an actor that moved into a flame ring between flame events.
+
+        A ring burns until the next one starts. Otherwise an actor walking
+        against the flame could swap tiles with it and pass unharmed.
+        """
+        self.burning_waves = [w for w in self.burning_waves if w[0] >= now]
+        x, y = self.movement.current_tile(actor)
+        for _, wave in self.burning_waves:
+            flame = wave.flame
+            if not wave.mask[y, x] or actor.id in flame.hit or wave.spares(actor.id, (x, y)):
+                continue
+            flame.hit.add(actor.id)
+            if actor.take_damage(flame.damage):
+                if isinstance(actor, Player):
+                    self._player_death(actor, flame.source.owner_id)
+                else:
+                    self._monster_death(actor, flame.source.owner_id)
+                return
+
+    def _defuse_bombs_in_area(
+        self, source_bomb: Bomb, affected_area: np.ndarray, now: float
+    ) -> None:
+        """Defuse all bombs in the affected area, except the source."""
         defuse_delay = 24 * 60 * 60  # 24 hours in seconds
         for other_bomb in self.bombs:
-            if other_bomb is bomb:
-                continue  # Skip the fire extinguisher itself
-            if final_mask[other_bomb.y, other_bomb.x]:
+            if other_bomb is source_bomb:
+                continue
+            if affected_area[other_bomb.y, other_bomb.x]:
                 other_bomb.state = BombState.DEFUSED
                 # Reschedule explosion to 24 hours from now
                 self.event_resolver.reschedule_events_by_target(
                     other_bomb, "explode", defuse_delay, now
                 )
-
-        # Show smoke effect in affected area
-        for y in range(self.height):
-            for x in range(self.width):
-                if final_mask[y, x]:
-                    tile = self.get_tile(x, y)
-                    if tile and not tile.solid:
-                        self.explosions[y, x] = 4
-
-        # Remove fire extinguisher from list
-        if bomb in self.bombs:
-            self.bombs.remove(bomb)
 
     def _resolve_clone(self, bomb: Bomb) -> None:
         """Resolve CLONE bomb - spawns a decoy entity."""
@@ -1150,41 +1201,12 @@ class GameEngine:
             self.monsters.remove(grenade)
 
     def _resolve_flame_barrel(self, bomb: Bomb, now: float = 0.0) -> None:
-        """Resolve FLAME_BARREL bomb - flood fill and damage all non-solid tiles in range."""
+        """Resolve FLAME_BARREL bomb - flame that spreads to all directions."""
         cfg = FLAME_BARREL_CONFIG
-
-        # Get solid map (True = solid, we need inverse for flood fill which expects True = walkable)
-        solid_map = get_solid_map(self.tiles, self.height, self.width)
-        walkable_map = ~solid_map  # Invert: True = empty/walkable
-
-        # Flood fill from bomb position
-        fill_mask = flood_fill(
-            walkable_map, (bomb.y, bomb.x), max_dist=cfg["max_distance"]
+        self._start_flame(
+            Flame(bomb, damage=cfg["damage"]), cfg["max_distance"], None, now
         )
-
-        # Apply damage to all tiles in the flood fill area
-        damage = cfg["damage"]
-        for y in range(self.height):
-            for x in range(self.width):
-                if fill_mask[y, x]:
-                    tile = self.get_tile(x, y)
-                    if tile:
-                        tile.take_damage(damage)
-                        # Mark explosion visual
-                        if not tile.solid:
-                            self.explosions[y, x] = 1
-
-        # Trigger any bombs in the affected area
-        self._trigger_bombs_in_area(bomb, fill_mask, now=now)
-
-        # Damage players, monsters, and pickups
-        self._damage_entities_in_area(fill_mask * cfg["damage"], bomb.owner_id)
-
         self.queue_sound(SoundType.EXPLOSION)
-
-        # Remove bomb from list
-        if bomb in self.bombs:
-            self.bombs.remove(bomb)
 
     def _resolve_cracker_barrel(self, bomb: Bomb, now: float = 0.0) -> None:
         """Resolve CRACKER_BARREL bomb - flood fill damage + scattered medium explosions."""

@@ -193,6 +193,8 @@ class MovementSystem:
         elif event.event_type == "push":
             self._push_event(actor, event, now)
         if actor.is_alive() and actor.entity_type != EntityType.GRENADE:
+            self.engine.burn_in_flames(actor, now)
+        if actor.is_alive() and actor.entity_type != EntityType.GRENADE:
             self.engine.fight(actor)
 
     def _boundary_event(self, actor: DynamicEntity, now: float) -> None:

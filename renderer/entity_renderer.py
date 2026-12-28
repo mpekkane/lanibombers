@@ -17,6 +17,7 @@ from renderer.sprites import (
     PickupSprite,
     BombSprite,
     ExplosionSprite,
+    all_orientations,
 )
 from renderer.player_colorizer import PlayerColorizer
 from common.tile_dictionary import (
@@ -91,12 +92,13 @@ class EntityRenderer:
         self.bomb_textures = {}
         self._load_bomb_textures()
 
-        # Explosion textures indexed by frame (0=transparent, 1=explosion, 2=smoke1, 3=smoke2)
+        # Explosion textures indexed by frame (0=transparent, 1=explosion, 2=smoke1, 3=smoke2).
+        # The smoke frames are lists of orientations; the explosion is symmetrical.
         self.explosion_frame_textures = [
             transparent_texture,
             arcade.load_texture(os.path.join(sprites_path, "explosion.png")),
-            arcade.load_texture(os.path.join(sprites_path, "smoke1.png")),
-            arcade.load_texture(os.path.join(sprites_path, "smoke2.png")),
+            all_orientations(arcade.load_texture(os.path.join(sprites_path, "smoke1.png"))),
+            all_orientations(arcade.load_texture(os.path.join(sprites_path, "smoke2.png"))),
         ]
 
         # Player sprite pool - each player gets their own recolored textures
@@ -183,7 +185,10 @@ class EntityRenderer:
         # Explosion sprite list - one per map tile at world positions
         self.explosion_sprite_list = arcade.SpriteList()
         self.explosion_sprite_list.initialize()
-        self.explosion_sprite_list.preload_textures(self.explosion_frame_textures)
+        transparent, explosion, smoke1, smoke2 = self.explosion_frame_textures
+        self.explosion_sprite_list.preload_textures(
+            [transparent, explosion, *smoke1, *smoke2]
+        )
         self.explosion_sprites = []
 
         for y in range(state.height):
