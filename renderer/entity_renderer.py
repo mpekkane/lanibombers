@@ -20,6 +20,7 @@ from renderer.sprites import (
     all_orientations,
 )
 from renderer.player_colorizer import PlayerColorizer
+from renderer.teleport_flash import TeleportFlashes
 from common.tile_dictionary import (
     TILE_DICTIONARY,
     PLAYER_DEATH_SPRITE,
@@ -210,6 +211,11 @@ class EntityRenderer:
                 self.explosion_sprites.append(sprite)
                 self.explosion_sprite_list.append(sprite)
 
+        # Flashes at teleport exits, one sprite per active flash
+        self.teleport_flashes = TeleportFlashes()
+        self.flash_sprite_list = arcade.SpriteList()
+        self.flash_sprite_list.initialize()
+
         # Blood/splatter sprite list. Holds the sprites of dead players and
         # dead monsters so they can be drawn early (just above the tilemap)
         # instead of on top of everything else like live entities. Each
@@ -237,7 +243,7 @@ class EntityRenderer:
         splatter=True:  blood sprites only (dead players, dead monsters).
                         Game renderer calls this just above the tilemap.
         splatter=False: pickups, bombs, alive monsters, alive players,
-                        explosions — drawn on top of everything else.
+                        teleport flashes, explosions — drawn on top of everything else.
         """
         if splatter:
             self.blood_sprite_list.draw(pixelated=pixelated)  # type: ignore
@@ -246,6 +252,7 @@ class EntityRenderer:
         self.bomb_sprite_list.draw(pixelated=pixelated)  # type: ignore
         self.monster_sprite_list.draw(pixelated=pixelated)  # type: ignore
         self.player_sprite_list.draw(pixelated=pixelated)  # type: ignore
+        self.flash_sprite_list.draw(pixelated=pixelated)  # type: ignore
         self.explosion_sprite_list.draw(pixelated=pixelated)  # type: ignore
 
     def on_update(
@@ -356,6 +363,27 @@ class EntityRenderer:
             elif not is_dead and self._player_in_blood[i]:
                 self._move_to_alive(self.player_sprites[i], self.player_sprite_list)
                 self._player_in_blood[i] = False
+
+        self._update_teleport_flashes(state, current_time)
+
+    def _update_teleport_flashes(self, state: RenderState, current_time: float) -> None:
+        self.teleport_flashes.update(
+            state.players, state.bombs, state.tilemap, current_time
+        )
+        flashes = self.teleport_flashes.active
+        tile_size = SPRITE_SIZE * self.zoom
+        while len(self.flash_sprite_list) < len(flashes):
+            self.flash_sprite_list.append(arcade.SpriteSolidColor(1, 1))
+        while len(self.flash_sprite_list) > len(flashes):
+            self.flash_sprite_list.pop()
+        for sprite, flash in zip(self.flash_sprite_list, flashes):
+            x, y = flash.tile
+            sprite.position = (
+                (x + 0.5) * tile_size,
+                (state.height - y - 0.5) * tile_size,
+            )
+            sprite.width = sprite.height = flash.size * tile_size
+            sprite.color = flash.rgba(current_time)
 
     def _load_bomb_textures(self):
         """Load all bomb textures into self.bomb_textures dict."""
