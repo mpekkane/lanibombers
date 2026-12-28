@@ -3,7 +3,8 @@ from game_engine.clock import Clock
 SPRITE_SIZE = 10
 
 # Animation timing (seconds per frame)
-FRAME_DURATION = 0.10
+FIRE_FRAME_DURATION = 0.20
+SMOKE_FRAME_DURATION = 0.30
 
 
 class ExplosionSprite(arcade.Sprite):
@@ -34,33 +35,22 @@ class ExplosionSprite(arcade.Sprite):
 
         # Calculate animation frame based on elapsed time
         elapsed = current_time - self.started_at
-        frame_index = int(elapsed / FRAME_DURATION)
 
         if self.explosion_type == 4:
             # Extinguisher smoke: smoke2 -> smoke1 -> transparent
-            if frame_index == 0:
+            if elapsed < SMOKE_FRAME_DURATION:
                 self.texture = self.explosion_textures[3]
-            elif frame_index == 1:
+            elif elapsed < 2 * SMOKE_FRAME_DURATION:
                 self.texture = self.explosion_textures[2]
-            else:
-                self.texture = self.explosion_textures[0]
-        elif self.explosion_type == 5:
-            # Nuke explosion: explosion -> smoke1 -> smoke2 -> transparent
-            if frame_index == 0:
-                self.texture = self.explosion_textures[1]
-            elif frame_index == 1:
-                self.texture = self.explosion_textures[2]
-            elif frame_index == 2:
-                self.texture = self.explosion_textures[3]
             else:
                 self.texture = self.explosion_textures[0]
         else:
-            # Normal explosion: explosion -> smoke1 -> smoke2 -> transparent
-            if frame_index == 0:
+            # Normal/nuke explosion: explosion -> smoke1 -> smoke2 -> transparent
+            if elapsed < FIRE_FRAME_DURATION:
                 self.texture = self.explosion_textures[1]
-            elif frame_index == 1:
+            elif elapsed < FIRE_FRAME_DURATION + SMOKE_FRAME_DURATION:
                 self.texture = self.explosion_textures[2]
-            elif frame_index == 2:
+            elif elapsed < FIRE_FRAME_DURATION + 2 * SMOKE_FRAME_DURATION:
                 self.texture = self.explosion_textures[3]
             else:
                 self.texture = self.explosion_textures[0]
