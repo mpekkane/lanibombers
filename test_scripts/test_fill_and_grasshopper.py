@@ -37,6 +37,24 @@ class FillTests(unittest.TestCase):
                 self.assertIs(engine.pickups[1][4], pickup)
 
 
+class BioslimeTests(unittest.TestCase):
+    def test_spreads_everywhere_except_items_and_teleports(self) -> None:
+        engine = GameEngine(7, 5)
+        pickup = Pickup(x=2, y=2)
+        engine.pickups[2][2] = pickup
+        engine.set_tile(4, 2, Tile.create_tunnel())
+        engine.teleports.append((4, 2))
+        engine.set_tile(3, 2, Tile.create_bioslime())
+        for tick in range(400):
+            engine._bioslime_tick(100.0 + tick)
+        for y in range(5):
+            for x in range(7):
+                expected = {(2, 2): TileType.EMPTY, (4, 2): TileType.TUNNEL}.get(
+                    (x, y), TileType.BIOSLIME)
+                self.assertEqual(engine.tiles[y][x].tile_type, expected, (x, y))
+        self.assertIs(engine.pickups[2][2], pickup)
+
+
 class GrasshopperTests(unittest.TestCase):
     def hop(self, engine: GameEngine) -> Bomb:
         engine.bombs.clear()

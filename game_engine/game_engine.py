@@ -352,6 +352,13 @@ class GameEngine:
                             event_type="plant",
                         )
                         self.event_resolver.schedule_event(plant_event)
+            elif cmd.action == Action.FIRE:
+                # Monsters only throw grenades. They have no inventory, and
+                # their AI limits the fire rate.
+                bomb = cmd.bomb
+                if bomb is not None and bomb.bomb_type == BombType.GRENADE:
+                    bomb.x, bomb.y = self.movement.current_tile(cmd.entity)
+                    self.plant_bomb(bomb)
             elif cmd.action == Action.REMOTE:
                 if isinstance(cmd.entity, Player):
                     self.detonate_remotes(cmd.entity)
@@ -947,7 +954,12 @@ class GameEngine:
         if not bioslime.any():
             return
 
+        # Bioslime spreads to walkable tiles, but not over items or teleports
         walkable = ~get_solid_map(self.tiles, self.height, self.width)
+        for y in range(self.height):
+            for x in range(self.width):
+                if self.pickups[y][x] is not None or self.tiles[y][x].is_teleport():
+                    walkable[y, x] = False
 
         # Frontier: bioslime tiles with at least one walkable cardinal neighbor
         # Pad walkable with False border, then slice to check all 4 neighbors
@@ -1068,8 +1080,15 @@ class GameEngine:
             if not tile.solid:
                 self.explosions[y, x] = visual
 
+        self.burning_waves.append((now + FLAME_SPREAD_INTERVAL, wave))
+
         if flame.extinguisher:
             self._defuse_bombs_in_area(flame.source, wave.mask, now)
+            for monster in list(self.monsters):
+                if monster.entity_type == EntityType.GRENADE:
+                    x, y = self.movement.current_tile(monster)
+                    if wave.mask[y, x]:
+                        self._defuse_grenade(monster)
             return
 
         self._trigger_bombs_in_area(flame.source, wave.mask, now=now)
@@ -1081,18 +1100,31 @@ class GameEngine:
             wave.mask * flame.damage, flame.source.owner_id, already_hit=hit
         )
         flame.hit |= hit - spared
-        self.burning_waves.append((now + FLAME_SPREAD_INTERVAL, wave))
 
-    def burn_in_flames(self, actor: DynamicEntity, now: float) -> None:
-        """Damage an actor that moved into a flame ring between flame events.
+    def _defuse_grenade(self, grenade: DynamicEntity) -> None:
+        """A flying grenade in extinguisher smoke disappears without exploding."""
+        self.movement.forget(grenade)
+        self.monsters.remove(grenade)
 
-        A ring burns until the next one starts. Otherwise an actor walking
-        against the flame could swap tiles with it and pass unharmed.
+    def enter_flames(self, actor: DynamicEntity, now: float) -> None:
+        """Apply flame rings to an actor that moved into one between flame events.
+
+        A ring burns until the next one starts. Otherwise an actor moving
+        against the flame could swap tiles with it and pass unharmed. Flames
+        damage players and monsters, extinguisher smoke defuses grenades.
         """
         self.burning_waves = [w for w in self.burning_waves if w[0] >= now]
         x, y = self.movement.current_tile(actor)
+        is_grenade = actor.entity_type == EntityType.GRENADE
         for _, wave in self.burning_waves:
             flame = wave.flame
+            if flame.extinguisher != is_grenade:
+                continue
+            if is_grenade:
+                if wave.mask[y, x]:
+                    self._defuse_grenade(actor)
+                    return
+                continue
             if not wave.mask[y, x] or actor.id in flame.hit or wave.spares(actor.id, (x, y)):
                 continue
             flame.hit.add(actor.id)

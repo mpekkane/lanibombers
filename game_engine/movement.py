@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import random
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 from uuid import UUID
 
 from common.player_constants import DIG_INTERVAL
@@ -76,6 +76,9 @@ class MovementSystem:
         # Teleports created during the round (TELEPORT bomb). Map teleports
         # are older than any entry.
         self._teleport_created_at: Dict[Tile2, float] = {}
+        # Grenades that have not teleported yet. They only fly away from their
+        # thrower, so they never hit the thrower.
+        self._outbound_grenades: Set[UUID] = set()
 
     # ------------------------------------------------------------------ data
 
@@ -97,6 +100,7 @@ class MovementSystem:
         self._set_event(actor, None)
         self._tiles.pop(actor.id, None)
         self._entered_at.pop(actor.id, None)
+        self._outbound_grenades.discard(actor.id)
 
     def on_teleport_created(self, x: int, y: int, now: float) -> None:
         self._teleport_created_at[(x, y)] = now
@@ -118,10 +122,15 @@ class MovementSystem:
             return TileClass.DIGGABLE
         return TileClass.BLOCKED
 
-    def is_occupied(self, x: int, y: int) -> bool:
-        """OCCUPIED TILE: the current tile of a living actor that is not a grenade."""
+    def is_occupied(self, x: int, y: int, grenade: Optional[DynamicEntity] = None) -> bool:
+        """OCCUPIED TILE: the current tile of a living actor that is not a grenade.
+
+        If a grenade is given, actors it cannot hit don't count.
+        """
         for actor in self._actors():
             if actor.entity_type == EntityType.GRENADE or not actor.is_alive():
+                continue
+            if grenade is not None and not self._can_hit(grenade, actor):
                 continue
             if self.current_tile(actor) == (x, y):
                 return True
@@ -192,8 +201,8 @@ class MovementSystem:
             self._dig_event(actor, now)
         elif event.event_type == "push":
             self._push_event(actor, event, now)
-        if actor.is_alive() and actor.entity_type != EntityType.GRENADE:
-            self.engine.burn_in_flames(actor, now)
+        if actor in self._actors() and actor.is_alive():
+            self.engine.enter_flames(actor, now)
         if actor.is_alive() and actor.entity_type != EntityType.GRENADE:
             self.engine.fight(actor)
 
@@ -204,13 +213,14 @@ class MovementSystem:
             if self._position_set(actor, now):
                 self._front_tile_check(actor, now)
             return
-        if actor.entity_type == EntityType.GRENADE and self.is_occupied(nx, ny):
+        if actor.entity_type == EntityType.GRENADE and self.is_occupied(nx, ny, actor):
             self._explode_grenade(actor, nx, ny, now)
             return
         self._tiles[actor.id] = (nx, ny)
         self._entered_at[actor.id] = now
         actor.state = EntityState.WALK
         self._schedule_move(actor, now)
+        self._meet_grenades(actor, now)
 
     def _center_event(self, actor: DynamicEntity, now: float) -> None:
         """EVT-5."""
@@ -361,7 +371,13 @@ class MovementSystem:
         actor.x, actor.y = dx + 0.5, dy + 0.5
         self._tiles[actor.id] = (dx, dy)
         self._entered_at[actor.id] = None
+        if actor.entity_type == EntityType.GRENADE:
+            self._outbound_grenades.discard(actor.id)
+            if self.is_occupied(dx, dy, actor):
+                self._explode_grenade(actor, dx, dy, now)
+                return True
         self._front_tile_check(actor, now)
+        self._meet_grenades(actor, now)
         return True
 
     # ------------------------------------------------------- objects
@@ -418,7 +434,30 @@ class MovementSystem:
     def start_grenade(self, grenade: DynamicEntity, now: float) -> None:
         """A thrown grenade starts at the center of its tile (GRN-1)."""
         self.current_tile(grenade)
+        self._outbound_grenades.add(grenade.id)
         self._front_tile_check(grenade, now)
+
+    def _can_hit(self, grenade: DynamicEntity, actor: DynamicEntity) -> bool:
+        is_thrower = actor.id == getattr(grenade, "owner_id", None)
+        return not (is_thrower and grenade.id in self._outbound_grenades)
+
+    def _meet_grenades(self, actor: DynamicEntity, now: float) -> None:
+        """An actor that entered a tile sets off the grenades in it.
+
+        Otherwise an actor and a grenade moving towards each other could swap
+        tiles without ever being in the same one at a grenade event.
+        """
+        if actor.entity_type == EntityType.GRENADE:
+            return
+        x, y = self.current_tile(actor)
+        for grenade in list(self.engine.monsters):
+            if (
+                grenade.entity_type == EntityType.GRENADE
+                and grenade.is_alive()
+                and self.current_tile(grenade) == (x, y)
+                and self._can_hit(grenade, actor)
+            ):
+                self._explode_grenade(grenade, x, y, now)
 
     def _explode_grenade(self, grenade: DynamicEntity, x: int, y: int, now: float) -> None:
         self.forget(grenade)
