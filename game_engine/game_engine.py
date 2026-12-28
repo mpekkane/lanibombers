@@ -874,10 +874,10 @@ class GameEngine:
         # Flood fill from bomb position, max 8 tiles away
         fill_mask = flood_fill(walkable_map, (bomb.y, bomb.x), max_dist=8)
 
-        # Convert all filled empty tiles to c4_tiles
+        # Convert all filled empty tiles to c4_tiles, except those with a pickup
         for y in range(self.height):
             for x in range(self.width):
-                if fill_mask[y, x]:
+                if fill_mask[y, x] and self.pickups[y][x] is None:
                     tile = self.get_tile(x, y)
                     if tile and tile.tile_type == TileType.EMPTY:
                         self.set_tile(x, y, Tile.create_c4())
@@ -896,10 +896,10 @@ class GameEngine:
         # Flood fill from bomb position, max 8 tiles away
         fill_mask = flood_fill(walkable_map, (bomb.y, bomb.x), max_dist=8)
 
-        # Convert all filled empty tiles to urethane tiles
+        # Convert all filled empty tiles to urethane tiles, except those with a pickup
         for y in range(self.height):
             for x in range(self.width):
-                if fill_mask[y, x]:
+                if fill_mask[y, x] and self.pickups[y][x] is None:
                     tile = self.get_tile(x, y)
                     if tile and tile.tile_type == TileType.EMPTY:
                         self.set_tile(x, y, Tile.create_urethane())
@@ -1322,16 +1322,23 @@ class GameEngine:
         if new_hop_count >= cfg["max_hops"]:
             return
 
-        # Calculate new position: random offset up to max_hop_distance in each direction
+        # Possible positions: up to max_hop_distance away in each direction,
+        # clamped to the game area with a 1-tile border
         max_dist = cfg["max_hop_distance"]
-        offset_x = random.randint(-max_dist, max_dist)
-        offset_y = random.randint(-max_dist, max_dist)
-        new_x = source_bomb.x + offset_x
-        new_y = source_bomb.y + offset_y
-
-        # Clamp to game area with 1-tile border
-        new_x = max(1, min(self.width - 2, new_x))
-        new_y = max(1, min(self.height - 2, new_y))
+        offsets = range(-max_dist, max_dist + 1)
+        targets = [
+            (
+                max(1, min(self.width - 2, source_bomb.x + offset_x)),
+                max(1, min(self.height - 2, source_bomb.y + offset_y)),
+            )
+            for offset_x in offsets
+            for offset_y in offsets
+        ]
+        # Avoid concrete, unless there is nothing else in range
+        free_targets = [
+            (x, y) for x, y in targets if self.tiles[y][x].tile_type != TileType.CONCRETE
+        ]
+        new_x, new_y = random.choice(free_targets or targets)
 
         # Determine explosion type for next hop
         if source_bomb.bomb_type == BombType.GRASSHOPPER:
