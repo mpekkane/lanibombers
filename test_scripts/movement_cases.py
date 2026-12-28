@@ -173,11 +173,7 @@ def _sub_cases(actor, facing, state, pos, progress, inp, entered, content, front
 # --------------------------------------------------------------------- building
 
 class PreferRng:
-    """Deterministic RNG: the preferred option if offered, else the first.
-
-    ``shuffle`` keeps the order, so tried directions follow the movement
-    module's direction order. The reference model mirrors this.
-    """
+    """Deterministic RNG: the preferred option if offered, else the first."""
 
     def __init__(self, preferred: List[Vec]):
         self.preferred = preferred
@@ -187,9 +183,6 @@ class PreferRng:
             if p in options:
                 return p
         return options[0]
-
-    def shuffle(self, options):
-        pass
 
 
 @dataclass
@@ -303,6 +296,17 @@ def build(case: Case, fill: str) -> Built:
         coords[label] = (x, y)
         health = dig_health_value(case) if label == "F" else None
         _put(engine, x, y, cls, health)
+
+    # TEL-3 looks for an exit at every teleport. The exits under test are the
+    # ones at T3 and T4, so close off the other teleports.
+    if (case.push_target or "").startswith("tele_") or case.place_exit is not None:
+        teleports = [coords[label] for label, (_, cls) in specs.items()
+                     if cls == "teleport" and label != "T3" and label in coords]
+        for teleport in teleports + [(ax, ay)]:
+            for d in VEC.values():
+                x, y = _add(teleport, d)
+                if (x, y) not in labels and 0 <= x < width and 0 <= y < height:
+                    engine.tiles[y][x] = Tile.create_concrete()
 
     actor = _make_actor(case, engine, (ax, ay))
     _put_content(case, engine, (ax, ay))

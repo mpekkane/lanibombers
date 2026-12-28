@@ -385,26 +385,31 @@ class MovementSystem:
     def object_teleport_destination(
         self, teleport: Tile2, first_direction: Optional[Direction], pushed: bool
     ) -> Optional[Tile2]:
-        """TEL-3: free tile next to a random other teleport, or None."""
+        """TEL-3: random free tile next to any other teleport, or None.
+
+        Tiles on the first_direction side of a teleport are preferred: the
+        others are used only if no teleport has a free tile on that side.
+        """
         others = [t for t in self.engine.teleports if t != teleport]
-        if not others:
-            return None
-        tx, ty = self.rng.choice(others)
         rest = [d for d in DIRECTION_VECTORS if d != first_direction]
-        self.rng.shuffle(rest)
-        order = ([first_direction] if first_direction is not None else []) + rest
-        for direction in order:
-            dx, dy = DIRECTION_VECTORS[direction]
-            x, y = tx + dx, ty + dy
-            tile = self.engine.get_tile(x, y)
-            if tile is None or tile.is_teleport():
-                continue  # TEL-2: teleport tiles stay free
-            if self.classify(x, y) != TileClass.WALKABLE:
-                continue
-            if pushed and self.is_occupied(x, y):
-                continue
-            return (x, y)
+        for directions in ([first_direction] if first_direction is not None else [], rest):
+            free = [
+                (tx + dx, ty + dy)
+                for tx, ty in others
+                for dx, dy in (DIRECTION_VECTORS[d] for d in directions)
+                if self._is_free_exit(tx + dx, ty + dy, pushed)
+            ]
+            if free:
+                return self.rng.choice(free)
         return None
+
+    def _is_free_exit(self, x: int, y: int, pushed: bool) -> bool:
+        tile = self.engine.get_tile(x, y)
+        if tile is None or tile.is_teleport():
+            return False  # TEL-2: teleport tiles stay free
+        if self.classify(x, y) != TileClass.WALKABLE:
+            return False
+        return not (pushed and self.is_occupied(x, y))
 
     def _move_object(self, source: Tile2, destination: Tile2, now: float) -> None:
         """Move the pushed object (bomb or boulder) and apply PSH-4."""

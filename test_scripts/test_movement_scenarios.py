@@ -4,6 +4,7 @@ Readable tests for interactions across several rules. Each docstring names the
 rule IDs the test covers; the traceability test reads them.
 """
 
+import random
 from uuid import uuid4
 
 import numpy as np
@@ -24,19 +25,20 @@ MID_PUSH = 1.0 + PUSH_TIME / 2
 
 
 class OrderedRng:
-    """Deterministic RNG: the first other teleport; directions tried with
-    `first` at the front, then the movement module's direction order."""
-
-    def __init__(self, first=None):
-        self.first = first
+    """Deterministic RNG: always the first option."""
 
     def choice(self, options):
         return options[0]
 
-    def shuffle(self, options):
-        if self.first in options:
-            options.remove(self.first)
-            options.insert(0, self.first)
+
+class PickRng:
+    """Deterministic RNG: always option number `pick`, wrapping around."""
+
+    def __init__(self, pick):
+        self.pick = pick
+
+    def choice(self, options):
+        return options[self.pick % len(options)]
 
 
 def place(w: World, player, bomb_type: BombType, at: float) -> Bomb:
@@ -155,10 +157,10 @@ def test_boulder_through_teleport_onto_landmine(monkeypatch):
 ALL_DIRECTIONS = list(DIRECTION_VECTORS)
 
 
-@pytest.mark.parametrize("first", ALL_DIRECTIONS)
+@pytest.mark.parametrize("pick", range(4))
 @pytest.mark.parametrize("mask", range(16))
-def test_bomb_placed_on_teleport_exit_choice(monkeypatch, first, mask):
-    """TEL-3, BMB-1: 4 forced first directions x 16 blocked-exit masks."""
+def test_bomb_placed_on_teleport_exit_choice(monkeypatch, pick, mask):
+    """TEL-3, BMB-1: every free exit can be chosen, for all 16 blocked-exit masks."""
     rows = [list("#######") for _ in range(7)]
     rows[1][1] = "P"
     rows[3][3] = "T"
@@ -166,15 +168,14 @@ def test_bomb_placed_on_teleport_exit_choice(monkeypatch, first, mask):
         dx, dy = DIRECTION_VECTORS[d]
         rows[3 + dy][3 + dx] = "#" if mask & (1 << i) else "."
     w = World(monkeypatch, ["".join(r) for r in rows])
-    w.engine.movement.rng = OrderedRng(first)
+    w.engine.movement.rng = PickRng(pick)
     p = w.actors["P"]
     stand_on_teleport(w, 1, 1)
     bomb = place(w, p, BombType.SMALL_BOMB, at=0.0)
     w.run_until(0.05)
-    order = [first] + [d for d in ALL_DIRECTIONS if d != first]
-    free = [d for d in order if not mask & (1 << ALL_DIRECTIONS.index(d))]
+    free = [d for i, d in enumerate(ALL_DIRECTIONS) if not mask & (1 << i)]
     if free:
-        dx, dy = DIRECTION_VECTORS[free[0]]
+        dx, dy = DIRECTION_VECTORS[free[pick % len(free)]]
         assert (bomb.x, bomb.y) == (3 + dx, 3 + dy)
         assert p.inventory == [(BombType.SMALL_BOMB, 2)]
     else:
@@ -318,6 +319,52 @@ def test_pushed_object_skips_an_occupied_teleport_exit(monkeypatch):
     w.command(p, Action.RIGHT, at=0.0)
     w.run_until(3.0)
     assert w.tile(6, 2).is_boulder()  # the push-direction exit (7, 1) holds Q
+
+
+def push_exits(monkeypatch, rows) -> set:
+    """Push a boulder into the teleport at (4, 1) with many seeds; where does it end up?"""
+    exits = set()
+    for seed in range(60):
+        w = World(monkeypatch, rows)
+        w.engine.movement.rng = random.Random(seed)
+        w.command(w.actors["P"], Action.RIGHT, at=0.0)
+        w.run_until(3.0)
+        exits |= {(x, y) for y in range(len(rows)) for x in range(len(rows[0]))
+                  if w.tile(x, y).is_boulder()}
+    return exits
+
+
+def test_pushed_object_prefers_the_push_direction_at_any_teleport(monkeypatch):
+    """TEL-3: all teleports with a free tile in the push direction are possible,
+    and no other tile is, even next to a teleport whose push side is blocked."""
+    assert push_exits(monkeypatch, [
+        "#########",
+        "#P.BT##.#",
+        "####.T.##",   # right side (6, 2) free, left side free
+        "#.T.#####",   # right side (3, 3) free, left side free
+        "#####.T##",   # right side blocked, left side free
+        "#########",
+    ]) == {(6, 2), (3, 3)}
+
+
+def test_pushed_object_falls_back_to_any_side_of_any_teleport(monkeypatch):
+    """TEL-3: without a free push side anywhere, every free side is possible."""
+    assert push_exits(monkeypatch, [
+        "#########",
+        "#P.BT####",
+        "#####.T##",
+        "##T######",
+        "##.######",
+        "######T##",   # no free side
+        "#########",
+    ]) == {(5, 2), (2, 4)}
+
+
+def test_push_into_teleport_fails_only_without_any_exit(monkeypatch):
+    """TEL-3, PSH-3."""
+    assert push_exits(monkeypatch, [
+        "#########", "#P.BT####", "######T##", "##T######", "#########",
+    ]) == {(3, 1)}
 
 
 def test_dead_monster_leaves_no_movement_event(monkeypatch):
