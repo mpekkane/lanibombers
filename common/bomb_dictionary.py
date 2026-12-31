@@ -211,6 +211,10 @@ GRASSHOPPER_CONFIG = {
     ],
 }
 
+# Time between the rings of a spreading flame (flame barrel, flamethrower,
+# fire extinguisher), in seconds
+FLAME_SPREAD_INTERVAL = 1.0 / 60.0
+
 # Flame barrel bomb configuration
 FLAME_BARREL_CONFIG = {
     'max_distance': 10,                # Maximum flood fill distance

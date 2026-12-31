@@ -16,6 +16,9 @@ from game_engine.entities.dynamic_entity import Direction, EntityState
 from game_engine.entities.tile import Tile
 
 from test_scripts.movement_harness import World
+from test_scripts.movement_reference import PUSH_TIME
+
+PUSHED = 1.0 + PUSH_TIME        # time of the push event when pushing starts at 1.0
 
 UNIT = 0.001
 ROOM = ["#######", "#.....#", "#.P...#", "#.....#", "#######"]
@@ -130,8 +133,8 @@ def test_push_interrupt_at_resolve_time(monkeypatch, first):
     """EVT-3, CMD-2, PSH-2: either the push completes, or none of its time counts."""
     w = World(monkeypatch, ["#######", "#P.B..#", "#######"])
     p = w.actors["P"]
-    w.command(p, Action.RIGHT, at=0.0)  # pushing from 1.0, push event at 3.0
-    w.command(p, Action.STOP, at=3.0, first=first)
+    w.command(p, Action.RIGHT, at=0.0)  # pushing from 1.0, push event at PUSHED
+    w.command(p, Action.STOP, at=PUSHED, first=first)
     if first:
         assert w.tile(3, 1).is_boulder()
         assert (p.x, p.y) == (2.5, 1.5)
@@ -145,9 +148,10 @@ def test_push_target_fills_mid_push(monkeypatch):
     """PSH-1, PSH-3: an actor walks into the target tile during the push time."""
     w = World(monkeypatch, ["#######", "#P.B.Q#", "#######"])
     p, q = w.actors["P"], w.actors["Q"]
-    w.command(p, Action.RIGHT, at=0.0)  # push event at 3.0
+    w.command(p, Action.RIGHT, at=0.0)  # push event at PUSHED
     w.command(q, Action.LEFT, at=1.0)   # Q enters (4, 1) at 1.5
-    w.run_until(3.0)
+    assert 1.5 < PUSHED
+    w.run_until(PUSHED)
     assert p.state == EntityState.IDLE
     assert w.tile(3, 1).is_boulder()
 

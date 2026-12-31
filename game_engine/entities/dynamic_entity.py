@@ -143,7 +143,7 @@ class DynamicEntity(GameObject):
         )
 
     def push_power(self) -> float:
-        return 0.25
+        return 0.6
 
     @staticmethod
     def create_grenade(

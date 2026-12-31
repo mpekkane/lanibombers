@@ -9,5 +9,5 @@ from game_engine.entities.player import Player
 from game_engine.entities.explosion import (
     Explosion, ExplosionType,
     SmallExplosion, MediumExplosion, LargeExplosion, NukeExplosion,
-    FlameExplosion, DirectedFlameExplosion
+    FlameExplosion
 )
