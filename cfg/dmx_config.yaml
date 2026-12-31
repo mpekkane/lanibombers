@@ -1,5 +1,10 @@
 ---
-  device: "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN522059-if00-port0"
+  # LINUX DEFAULT
+  # device: "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN522059-if00-port0"
+  # WIN DEFAULT
+  # device: "COM6"
+
+  device: "COM6"
   ports:
     - 5
     - 10

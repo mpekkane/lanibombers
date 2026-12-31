@@ -6,12 +6,14 @@ import argparse
 from array import array
 from dataclasses import dataclass
 from math import radians, tan
+import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QIODevice, QMimeData, QPoint, QRect, QSaveFile, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QMimeData, QPoint, QRect, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QCloseEvent, QFont, QIcon, QKeySequence, QMouseEvent,
     QPainter, QPaintEvent, QPalette, QPixmap, QTransform, QUndoStack,
@@ -924,14 +926,16 @@ class MapEditor(QMainWindow):
         try:
             self.canvas.finish_pending()
             payload = self.canvas.document.encode()
-            output = QSaveFile(str(path))
-            if not output.open(QIODevice.OpenModeFlag.WriteOnly):
-                raise OSError(output.errorString())
-            if output.write(payload) != len(payload):
-                output.cancelWriting()
-                raise OSError(output.errorString())
-            if not output.commit():
-                raise OSError(output.errorString())
+            # QSaveFile's commit fails on \\wsl.localhost shares; os.replace works there too.
+            fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    output.write(payload)
+                os.chmod(temp, path.stat().st_mode if path.exists() else 0o644)
+                os.replace(temp, path)
+            except BaseException:
+                Path(temp).unlink(missing_ok=True)
+                raise
         except (OSError, ValueError) as error:
             QMessageBox.critical(self, "Could not save map", str(error))
             return False

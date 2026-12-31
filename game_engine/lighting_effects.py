@@ -2,6 +2,7 @@ import time
 import yaml
 import random
 import threading
+from common.config_reader import resource_path
 from game_engine.clock import Clock
 from enum import IntEnum
 from typing import Tuple
@@ -12,7 +13,7 @@ class DMX:
         # Only load the hardware driver when DMX lighting is enabled.
         from pyenttec import DMXConnection
 
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(resource_path(config_path), "r", encoding="utf-8") as f:
             config = yaml.safe_load(f)
         usb_device = config["device"]
         self.devices = config["ports"]
