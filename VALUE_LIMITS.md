@@ -1,3 +1,6 @@
+Edit gameplay limits in `cfg/value_limits.py`. The ranges below describe the
+wire format, with stricter record limits noted where they apply.
+
 DynamicEntity:
   id: 16 bytes
   x: Float32
@@ -25,11 +28,11 @@ Player:
   dig_power: 0 - 127
   selected: 0 - 31
   selected_type: 0 - 31
-  name bytes: 0 - 255
-  inventory entries: 0 - 255
+  name: up to 20 characters and 40 UTF-8 bytes
+  inventory entries: 0 - 32
   inventory bomb_type: 0 - 255
   inventory count: 0 - 255
-  tool entries: 0 - 255
+  tool entries: up to the number of defined tool types
   tool_type: 0 - 7
   tool count: 0 - 31
 

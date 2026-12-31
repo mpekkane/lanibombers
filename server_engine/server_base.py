@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Callable
 
 import numpy as np
 
+from cfg import value_limits as limits
 from network_stack.bomber_network_server import BomberNetworkServer, ClientContext
 from network_stack.servers.transport_server import ServerAddressInUseError
 from network_stack.messages.messages import (
@@ -94,11 +95,16 @@ class BomberServerBase:
         self.state_machine = ServerStateMachine()
         self.headless = headless
 
-        self.session = Session.parse_session(session_setup)
+        try:
+            self.session = Session.parse_session(session_setup)
+        except limits.ValueLimitError as exc:
+            self.log(f"Ignored session configuration: {exc}")
+            self.session = Session.get_dummy()
         if not self.session.valid:
-            self.session = Session.get_single_map_session(map_path)
-
-        assert self.session.valid
+            try:
+                self.session = Session.get_single_map_session(map_path)
+            except limits.ValueLimitError as exc:
+                self.log(f"Ignored fallback session configuration: {exc}")
 
         # Networking
         self.server = BomberNetworkServer(cfg)
@@ -530,7 +536,15 @@ class BomberServerBase:
     ##################
 
     def run_shop(self) -> None:
-        info = self.generate_next_map()
+        while not self.session.session_complete():
+            try:
+                info = self.generate_next_map()
+                break
+            except limits.ValueLimitError as exc:
+                self.log(f"Skipped map: {exc}")
+        else:
+            self.stop_server()
+            return
         with self._admission_lock:
             self.players.extend(self._take_pending_players())
             self.shop_complete = False
@@ -563,6 +577,7 @@ class BomberServerBase:
                 market_type=self.session.floating_market,
                 market_increment=self.session.market_increment,
                 market_parameters=self.session.market_parameters,
+                banned_items=self.session.banned_items,
             )
         else:
             self.shop.players = self.players
@@ -588,6 +603,9 @@ class BomberServerBase:
                 spawn_type=self.session.spawn_type,
                 max_round_time=self.session.round_time,
                 lighting_fx=self.lighting_fx,
+                death_penalty=self.session.death_penalty,
+                plant_cooldown=self.session.plant_cooldown,
+                reset_plant_cooldown_on_switch=self.session.reset_plant_cooldown_on_switch,
             )
             self.engine.set_render_callback(self.render_callback)
             self.engine.load_map(self.map_data)
@@ -604,8 +622,10 @@ class BomberServerBase:
 
             for player in self.players:
                 if not player.created:
-                    self.create_game_player(player)
-                    player.created = True
+                    player.created = self.create_game_player(player)
+
+            if not self.engine.players:
+                self.engine.running = False
 
             self.render_callback(self.engine.get_render_state())
         self.run_game()
@@ -698,13 +718,17 @@ class BomberServerBase:
                     player.inventory = gp.inventory
                     player.money = gp.money
                     player.tools = {}
-                    player.dig_power = BASE_DIGGING_POWER
-                    player.max_health = 100
+                    player.dig_power = min(BASE_DIGGING_POWER, limits.DIG_POWER_MAX)
+                    player.max_health = min(100, limits.HEALTH_MAX)
 
             points_by_name = self.score_players()
             for player in self.players:
                 if not quit_session:
-                    player.money += self.session.money_inject
+                    money = player.money + self.session.money_inject
+                    if 0 <= money <= limits.MONEY_MAX:
+                        player.money = money
+                    else:
+                        self.server.log.warning("Skipped round money adjustment for %s: balance out of range", player.name)
                 player.score += points_by_name[player.name]
 
             self.engine = None
@@ -817,6 +841,11 @@ class BomberServerBase:
         rows = [(p.name, int(p.score)) for p in self.players]
         rows.sort(key=lambda row: row[1], reverse=True)
         return rows
+
+    def get_player_roster(self) -> tuple[list[SessionPlayer], list[SessionPlayer]]:
+        with self._admission_lock:
+            players = sorted(self.players, key=lambda player: player.score, reverse=True)
+            return players, list(self.pending_players.values())
 
     def kick_player(self, player: SessionPlayer) -> bool:
         with self._admission_lock:
@@ -951,23 +980,13 @@ class BomberServerBase:
                 )
             )
 
-        else:
-            if cmd == Action.FIRE:
-                bomb = player.plant_bomb()
-                if bomb is not None:
-                    engine.input_queue.submit(
-                        InputCommand(
-                            entity=player,
-                            action=cmd,
-                            timestamp=now,
-                            bomb=bomb,
-                        )
-                    )
-
-            elif cmd == Action.REMOTE:
-                engine.input_queue.submit(
-                    InputCommand(entity=player, action=cmd, timestamp=now)
+        elif cmd in (Action.FIRE, Action.REMOTE):
+            engine.input_queue.submit(
+                InputCommand(
+                    entity=player, action=cmd, timestamp=now,
+                    direction=player.direction if cmd == Action.FIRE else None,
                 )
+            )
 
     def on_select(self, msg: ClientSelect, ctx: ClientContext) -> None:
         engine = self.engine
@@ -983,7 +1002,9 @@ class BomberServerBase:
         except ValueError:
             return
 
-        player.select(target_type)
+        engine.input_queue.submit(
+            InputCommand(entity=player, action=Action.CHOOSE, timestamp=Clock.now(), weapon=target_type)
+        )
 
     def _ensure_timestamp(self, msg: Ping) -> None:
         if getattr(msg, "timestamp", None) is None:
@@ -1043,14 +1064,22 @@ class BomberServerBase:
             name = msg.name
             if not self.state.running():
                 rejection = "Session is unavailable"
+            elif not limits.player_name_fits(name):
+                rejection = (
+                    f"Name must fit in {limits.PLAYER_NAME_CHARS_MAX} characters "
+                    f"and {limits.PLAYER_NAME_BYTES_MAX} UTF-8 bytes"
+                )
             elif name in self.pending_players or any(
                 player.name == name for player in self.players
             ):
                 rejection = "name taken"
+            elif len(self.players) + len(self.pending_players) >= limits.PLAYERS_MAX:
+                rejection = "Session is full"
             else:
                 rejection = None
 
             if rejection is not None:
+                self.server.log.info("Rejected player %s: %s", name, rejection)
                 ctx.send(
                     ClientConnectionStateMessage(
                         ClientConnectionState.DISCONNECTED, msg=rejection
@@ -1061,13 +1090,17 @@ class BomberServerBase:
             player = self._disconnected_players.get(name)
             returning = player is not None
             if player is None:
-                player = SessionPlayer(
-                    name=name,
-                    color=msg.color,
-                    appearance=msg.appearance_id,
-                    money=self.session.starting_money,
-                    base_dig_power=self.session.base_dig_power,
-                )
+                try:
+                    player = SessionPlayer(
+                        name=name,
+                        color=msg.color,
+                        appearance=msg.appearance_id,
+                        money=self.session.starting_money,
+                        base_dig_power=self.session.base_dig_power,
+                    )
+                except limits.ValueLimitError as exc:
+                    self.server.log.warning("Skipped joining player %s: %s", name, exc)
+                    return
             else:
                 player.color = msg.color
                 player.appearance = msg.appearance_id
@@ -1109,16 +1142,18 @@ class BomberServerBase:
                     ctx.send(Countdown(count=self._countdown))
                 ctx.send(replace(self._latest_game_state, sounds=()))
 
-    def create_game_player(self, session_player: SessionPlayer) -> None:
+    def create_game_player(self, session_player: SessionPlayer) -> bool:
         assert self.engine is not None
 
-        self.engine.create_player(session_player)  # type: ignore
+        if not self.engine.create_player(session_player):
+            return False
         player = self.engine.get_player_by_name(session_player.name)  # type: ignore
 
         if player is not None:
             player.color = session_player.color  # type: ignore
             player.sprite_id = session_player.appearance  # type: ignore
             player.initialize_player(self.session.starting_money)
+        return True
 
     def get_player(self, name: str) -> SessionPlayer:
         for player in self.players:
@@ -1176,8 +1211,8 @@ class BomberServerBase:
                     player.money = game_player.money
                     player.inventory = list(game_player.inventory)
                     player.tools = {}
-                    player.dig_power = BASE_DIGGING_POWER
-                    player.max_health = 100
+                    player.dig_power = min(BASE_DIGGING_POWER, limits.DIG_POWER_MAX)
+                    player.max_health = min(100, limits.HEALTH_MAX)
                 self.engine.remove_player(name)
 
             player.created = False

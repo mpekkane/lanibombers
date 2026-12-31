@@ -7,7 +7,10 @@ import select
 from pathlib import Path
 from typing import Optional
 
+from common.logger import read_log_tail
 from game_engine.clock import Clock
+from game_engine.state_machine import ServerState
+from network_stack.shared.web_utils import get_local_ip
 
 
 class ConsoleBomberServer(BomberServerBase):
@@ -40,6 +43,7 @@ class ConsoleBomberServer(BomberServerBase):
         use_lights: bool = False,
     ) -> None:
         self.log_path = Path(log_path)
+        self._server_ip = "-"
 
         self._quit_requested = False
         self._start_requested = False
@@ -63,13 +67,15 @@ class ConsoleBomberServer(BomberServerBase):
     ##################
 
     def ui_start(self) -> None:
+        self._server_ip = get_local_ip()
         print("")
         print("LANIBOMBERS SERVER")
         print("=" * 40)
         print("Console controls:")
         print("  stopped : s/enter = start server, q = quit")
-        print("  running : q = stop server")
-        print("  lobby   : s/enter = start game")
+        print("  running : q = stop server, kick <name> = disconnect player or spectator")
+        print("  lobby   : s/enter = start game, a = toggle Red Alert")
+        print("  log     : show recent server logs")
         print("")
 
     def ui_stop(self) -> None:
@@ -137,7 +143,8 @@ class ConsoleBomberServer(BomberServerBase):
             return
 
         state = self.state_machine.get_state()
-        command = line.lower()
+        parts = line.split(maxsplit=1)
+        command = parts[0].lower() if parts else ""
 
         if command in ("q", "quit", "exit"):
             if state.name == "STOPPED":
@@ -146,7 +153,23 @@ class ConsoleBomberServer(BomberServerBase):
                 self._stop_server_requested = True
             return
 
-        if command in ("", "s", "start", "y", "yes"):
+        if command == "log":
+            print("\n".join(read_log_tail(self.log_path, 20)))
+        elif command in ("a", "alert") and state == ServerState.LOBBY:
+            self.toggle_lobby_alert()
+            print(f"Red Alert: {'on' if self.lobby_alert else 'off'}")
+        elif command == "kick":
+            if len(parts) < 2:
+                print("Usage: kick <name>")
+                return
+            name = parts[1]
+            players, spectators = self.get_player_roster()
+            target = next((p for p in players + spectators if p.name == name), None)
+            if target is not None and self.kick_player(target):
+                print(f"Kick requested for {name}")
+            else:
+                print(f"No connected player named {name}")
+        elif command in ("", "s", "start", "y", "yes"):
             if state.name in ("STOPPED", "LOBBY"):
                 self._start_requested = True
 
@@ -172,32 +195,43 @@ class ConsoleBomberServer(BomberServerBase):
 
     def _draw_status(self) -> None:
         state = self.state_machine.get_state()
+        players, spectators = self.get_player_roster()
 
         print("")
         print("-" * 40)
         print(f"State       : {state.name}")
-        print(f"Players     : {len(self.players)}")
+        print(f"Connected   : {len(players) + len(spectators)} ({len(spectators)} spectating)")
         print(f"Rounds left : {self.rounds_left}")
+        fraction = self.session.death_penalty
+        penalty = "off" if fraction is None else f"keep {fraction:.4g} on death"
+        print(f"Death penalty: {penalty}")
+        print(f"Server IP   : {self._server_ip}")
+        print(f"Ping / Pong : {self.ping_count} / {self.pong_count}")
+        if state == ServerState.LOBBY:
+            print(f"Red Alert   : {'on' if self.lobby_alert else 'off'}")
 
         if self.average_ping >= 0:
             print(f"Avg ping    : {self.average_ping / 1e6:.2f} ms")
         else:
             print("Avg ping    : -")
 
-        if self.players:
+        if players or spectators:
             print("")
-            print("Players")
+            print("Players / Scoreboard")
             print("-" * 20)
-            for i, player in enumerate(self.players):
+            for i, player in enumerate(players, start=1):
                 print(
-                    f"{i + 1:>2}. "
+                    f"{i:>2}. "
                     f"{player.name:<18} "
                     f"score={player.score:<4} "
                     f"money={player.money:<4}"
                 )
+            for spectator in spectators:
+                print(f"    {spectator.name:<18} spectating")
 
         print("")
         print(self._command_hint())
+        print("Command: [kick <name>] disconnect, [log] show recent logs")
 
     def _command_hint(self) -> str:
         state = self.state_machine.get_state()
@@ -207,8 +241,8 @@ class ConsoleBomberServer(BomberServerBase):
 
         if state.name == "LOBBY":
             if len(self.players) > 0:
-                return "Command: [s/enter] start game, [q] stop server"
-            return "Waiting for players... command: [q] stop server"
+                return "Command: [s/enter] start game, [a] Red Alert, [q] stop server"
+            return "Waiting for players... command: [a] Red Alert, [q] stop server"
 
         if state.name == "SHOP":
             return "Shop running... command: [q] stop server"

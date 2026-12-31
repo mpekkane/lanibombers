@@ -13,9 +13,17 @@ from dataclasses import asdict
 import yaml
 
 from common.config_reader import resource_path
-from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from common.item_dictionary import ItemType, get_item_name
+from common.logger import get_logger
+from common.player_constants import DEFAULT_DEATH_PENALTY
+from cfg.value_limits import ValueLimitError
+from game_engine.session_parser import (
+    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer,
+    parse_death_penalty, parse_plant_cooldown, parse_reset_plant_cooldown_on_switch,
+)
 from game_engine.shop_pricing import (
-    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+    MARKET_FIELDS, SHOP_ITEMS, MarketParameters, MarketType,
+    encode_banned_items, parse_banned_items, parse_market_increment,
 )
 from game_engine.spawn_points import SpawnType
 
@@ -170,7 +178,11 @@ class TkBomberServer(BomberServerBase):
             use_lights=use_lights,
         )
 
-        self.session_config = self._load_session_config_dict(self.session_path)
+        try:
+            self.session_config = self._load_session_config_dict(self.session_path)
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored session configuration: %s", exc)
+            self.session_config = self._default_session_config_dict()
         self.debug_prints = False
 
     ##################
@@ -385,8 +397,6 @@ class TkBomberServer(BomberServerBase):
         return True
 
     def ui_fatal_error(self, message: str) -> None:
-        from common.logger import get_logger
-
         get_logger().error(message)
         if self.root is not None:
             messagebox.showerror("Server error", message, parent=self.root)
@@ -1078,6 +1088,7 @@ class TkBomberServer(BomberServerBase):
             "starting_money": getattr(self.session, "starting_money", 500),
             "floating_market": self.session.floating_market,
             "market_increment": self.session.market_increment,
+            "banned_items": encode_banned_items(self.session.banned_items),
             **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
@@ -1086,7 +1097,10 @@ class TkBomberServer(BomberServerBase):
             "count_monster_kills": self.session.count_monster_kills,
             **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
+            "plant_cooldown": self.session.plant_cooldown,
+            "reset_plant_cooldown_on_switch": self.session.reset_plant_cooldown_on_switch,
             "money_inject": int(getattr(self.session, "money_inject", 500)),
+            "death_penalty": self.session.death_penalty,
             "maps": [],
         }
 
@@ -1108,6 +1122,8 @@ class TkBomberServer(BomberServerBase):
         )
         config.update(asdict(MarketParameters.from_config(config)))
         config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
+        if "banned_items" in config:
+            config["banned_items"] = encode_banned_items(parse_banned_items(config))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -1121,7 +1137,12 @@ class TkBomberServer(BomberServerBase):
         for key in COMBO_WEIGHT_LABELS:
             config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
+        config["plant_cooldown"] = parse_plant_cooldown(config.get("plant_cooldown", 0.0))
+        config["reset_plant_cooldown_on_switch"] = parse_reset_plant_cooldown_on_switch(
+            config.get("reset_plant_cooldown_on_switch", False)
+        )
         config["money_inject"] = int(config["money_inject"])
+        config["death_penalty"] = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
 
         if not isinstance(config["maps"], list):
             config["maps"] = []
@@ -1219,6 +1240,10 @@ class TkBomberServer(BomberServerBase):
         )
         round_time_var = tk.StringVar(
             value=str(self.session_config.get("round_time", 60))
+        )
+        plant_cooldown_var = tk.StringVar(value=str(self.session_config["plant_cooldown"]))
+        reset_plant_cooldown_var = tk.BooleanVar(
+            value=self.session_config["reset_plant_cooldown_on_switch"]
         )
         money_inject_var = tk.StringVar(
             value=str(self.session_config.get("money_inject", 500))
@@ -1322,6 +1347,59 @@ class TkBomberServer(BomberServerBase):
 
         self._session_editor_row(form, 8, "Round time", round_time_var)
         self._session_editor_row(form, 9, "Money after each round", money_inject_var)
+        fraction = self.session_config["death_penalty"]
+        death_penalty_enabled = tk.BooleanVar(value=fraction is not None)
+        death_penalty_var = tk.StringVar(value=str(DEFAULT_DEATH_PENALTY if fraction is None else fraction))
+        ttk.Checkbutton(
+            form, text="Death penalty", variable=death_penalty_enabled
+        ).grid(row=10, column=1, sticky="w", pady=8)
+        penalty_form = ttk.Frame(form)
+        penalty_form.grid(row=11, column=0, columnspan=2, sticky="ew")
+        penalty_form.columnconfigure(1, weight=1)
+        self._session_editor_row(penalty_form, 0, "Money kept on death (0–1)", death_penalty_var)
+
+        def update_death_penalty_visibility(*_args: str) -> None:
+            if death_penalty_enabled.get():
+                penalty_form.grid()
+            else:
+                penalty_form.grid_remove()
+
+        death_penalty_enabled.trace_add("write", update_death_penalty_visibility)
+        update_death_penalty_visibility()
+
+        banned_items = set(parse_banned_items(self.session_config))
+
+        def open_banned_items() -> None:
+            dialog = tk.Toplevel(win)
+            dialog.title("Ban weapons")
+            dialog.transient(win)
+            rows = ttk.Frame(dialog, padding=16)
+            rows.pack(fill=tk.BOTH, expand=True)
+
+            def toggle(item: ItemType, button: ttk.Button) -> None:
+                banned_items.symmetric_difference_update({item})
+                button.configure(text="Unban" if item in banned_items else "Ban")
+
+            for index, item in enumerate(SHOP_ITEMS):
+                row, column = divmod(index, 2)
+                ttk.Label(rows, text=get_item_name(item)).grid(
+                    row=row, column=column * 2, padx=(12, 8), sticky="w"
+                )
+                button = ttk.Button(rows, text="Unban" if item in banned_items else "Ban")
+                button.configure(command=lambda item=item, button=button: toggle(item, button))
+                button.grid(row=row, column=column * 2 + 1, pady=2, sticky="ew")
+            ttk.Button(dialog, text="Done", command=dialog.destroy).pack(pady=(0, 12))
+            dialog.grab_set()
+            dialog.wait_window()
+            win.grab_set()
+
+        ttk.Button(form, text="Ban weapons", command=open_banned_items).grid(
+            row=12, column=1, sticky="w", pady=8
+        )
+        self._session_editor_row(form, 13, "Plant cooldown (s)", plant_cooldown_var)
+        ttk.Checkbutton(
+            form, text="Reset plant cooldown on weapon switch", variable=reset_plant_cooldown_var
+        ).grid(row=14, column=1, sticky="w", pady=8)
 
         form.columnconfigure(1, weight=1)
 
@@ -1349,6 +1427,7 @@ class TkBomberServer(BomberServerBase):
                 config = {
                     "starting_money": int(starting_money_var.get()),
                     "floating_market": markets[market_var.get()],
+                    "banned_items": encode_banned_items(banned_items),
                     **{key: value.get() for key, value in market_vars.items()},
                     "damage_multiplier": float(damage_multiplier_var.get()),
                     "speed_multiplier": float(speed_multiplier_var.get()),
@@ -1357,7 +1436,10 @@ class TkBomberServer(BomberServerBase):
                     "count_monster_kills": count_monster_kills_var.get(),
                     **{key: float(value.get()) for key, value in weight_vars.items()},
                     "round_time": int(round_time_var.get()),
+                    "plant_cooldown": plant_cooldown_var.get(),
+                    "reset_plant_cooldown_on_switch": reset_plant_cooldown_var.get(),
                     "money_inject": int(money_inject_var.get()),
+                    "death_penalty": float(death_penalty_var.get()) if death_penalty_enabled.get() else None,
                     "maps": maps,
                 }
                 return self._normalize_session_config_dict(config)
@@ -1409,9 +1491,15 @@ class TkBomberServer(BomberServerBase):
             if not filename:
                 return
 
-            config = self._load_session_config_dict(Path(filename))
+            try:
+                config = self._load_session_config_dict(Path(filename))
+            except ValueLimitError as exc:
+                get_logger().warning("Ignored session configuration: %s", exc)
+                return
 
             self.session_config = config
+            banned_items.clear()
+            banned_items.update(parse_banned_items(config))
 
             starting_money_var.set(str(config["starting_money"]))
             market_var.set(config["floating_market"].to_string())
@@ -1425,7 +1513,12 @@ class TkBomberServer(BomberServerBase):
             for key, value in weight_vars.items():
                 value.set(str(config[key]))
             round_time_var.set(str(config["round_time"]))
+            plant_cooldown_var.set(str(config["plant_cooldown"]))
+            reset_plant_cooldown_var.set(config["reset_plant_cooldown_on_switch"])
             money_inject_var.set(str(config["money_inject"]))
+            fraction = config["death_penalty"]
+            death_penalty_var.set(str(DEFAULT_DEATH_PENALTY if fraction is None else fraction))
+            death_penalty_enabled.set(fraction is not None)
 
             maps_setter(config.get("maps", []))
 
@@ -1524,20 +1617,14 @@ class TkBomberServer(BomberServerBase):
         """
         Discover available map files for the Tk session editor.
 
-        Mirrors session_setup.py:
-            - assets/maps/*.MNE
-            - assets/maps/*.MNL
-            - plus RANDOM
+        Random Map comes first, followed by .MNE and .MNL files.
         """
         maps_dir = resource_path("assets/maps")
 
         files = sorted(p.name for p in maps_dir.glob("*.MNE"))
         files.extend(sorted(p.name for p in maps_dir.glob("*.MNL")))
 
-        if "RANDOM" not in files:
-            files.append("RANDOM")
-
-        return files
+        return ["RANDOM", *files]
 
     def _map_display_name(self, file_name: str) -> str:
         if file_name == "RANDOM":
@@ -1646,8 +1733,6 @@ class TkBomberServer(BomberServerBase):
             return None
 
         map_files = self._discover_map_files_for_editor()
-        if "RANDOM" not in map_files:
-            map_files.append("RANDOM")
 
         result: dict[str, Optional[dict[str, Any]]] = {"entry": None}
 
@@ -1693,6 +1778,7 @@ class TkBomberServer(BomberServerBase):
             values=[file_to_map_name[name] for name in map_files],
             state="readonly",
             width=30,
+            height=10,
             font=self.base_font,
         )
         map_combo.grid(row=0, column=1, sticky="ew", pady=8)
@@ -2174,7 +2260,11 @@ class TkBomberServer(BomberServerBase):
                 messagebox.showerror("Session apply failed", str(exc), parent=self.root)
             return False
 
-        new_session = Session.parse_session(str(self.runtime_session_path))
+        try:
+            new_session = Session.parse_session(str(self.runtime_session_path))
+        except ValueLimitError as exc:
+            self.log(f"Ignored session configuration: {exc}")
+            return False
 
         if not new_session.valid:
             if self.root is not None:

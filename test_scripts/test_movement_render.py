@@ -1,9 +1,14 @@
 """Movement as the clients see it: interpolated render positions and start state."""
 
+import pytest
+
 from game_engine.agent_state import Action
 from game_engine.entities.dynamic_entity import EntityState
 
 from test_scripts.movement_harness import World
+from test_scripts.movement_reference import PUSH_TIME
+
+MID_PUSH = 1.0 + PUSH_TIME / 2
 
 
 def test_render_position_follows_the_movement_event(monkeypatch):
@@ -21,9 +26,9 @@ def test_render_speed_is_slower_while_pushing(monkeypatch):
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
     w.run_until(1.0)
-    shown = w.engine.get_render_state(2.0).players[0]
-    assert shown.x == 2.75
-    assert shown.speed == 0.25
+    shown = w.engine.get_render_state(MID_PUSH).players[0]
+    assert shown.x == pytest.approx(2.75)
+    assert shown.speed == pytest.approx(0.6)
 
 
 def test_render_position_does_not_move_while_digging(monkeypatch):

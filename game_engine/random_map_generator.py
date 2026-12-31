@@ -5,12 +5,13 @@ import array
 import random
 from typing import List, Tuple
 import numpy as np
+from cfg import value_limits as limits
 from common.config_reader import resource_path
 from game_engine.map_loader import MapData
 from game_engine.entities.tile import Tile
 from game_engine.entities.treasure import TreasureType, Treasure
 from game_engine.entities.tool import Tool, ToolType
-from game_engine.entities import DynamicEntity
+from game_engine.entities import DynamicEntity, Pickup
 from game_engine.perlin import generate_and_threshold
 from game_engine.map_loader import parse_map
 from common.logger import get_logger
@@ -65,6 +66,8 @@ class RandomMapGenerator:
         Returns:
             MapData: Map data in renderer-friendly format
         """
+        if not limits.map_dimensions_fit(x, y):
+            raise limits.ValueLimitError(f"Map dimensions must be between 0 and {limits.MAP_DIMENSION_MAX}")
         _, map = generate_and_threshold(x, y, feature_sizes, threshold)  # type: ignore
 
         width: int = map.shape[0]  # type: ignore
@@ -80,7 +83,11 @@ class RandomMapGenerator:
         # place treasures
         treasures: List[Treasure] = []
         dist_from_edge = 3
+        pickup_slots = max(0, width - 2 * dist_from_edge + 1) * max(0, height - 2 * dist_from_edge + 1)
+        pickup_capacity = min(pickup_slots, limits.SECTION_BYTES_MAX // Pickup.byte_size)
         num_treasure = random.randint(min_treasure, max_treasure)
+        if num_treasure > pickup_capacity:
+            raise limits.ValueLimitError(f"Map treasure count exceeds pickup capacity ({pickup_capacity})")
         for _ in range(num_treasure):
             ok = False
             while not ok:
@@ -95,6 +102,8 @@ class RandomMapGenerator:
         # place tools
         tools: List[Tool] = []
         num_tool = random.randint(min_tools, max_tools)
+        if num_treasure + num_tool > pickup_capacity:
+            raise limits.ValueLimitError(f"Map pickup count exceeds capacity ({pickup_capacity})")
         available_tool_types = list(ToolType)
         available_tool_types.remove(ToolType.KEVLAR_VEST)
         available_tool_types.remove(ToolType.SUPER_DRILL)

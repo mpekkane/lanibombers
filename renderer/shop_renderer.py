@@ -12,12 +12,13 @@ import numpy as np
 from PIL import Image
 
 from common.bomb_dictionary import BombType
-from common.item_dictionary import ItemType, get_item_icon
+from common.item_dictionary import ItemType, READY_ITEM, get_item_icon
 from game_engine.render_state import ShopRenderState
 from game_engine.entities.player import Player
 from renderer.bitmap_text import BitmapText
 from renderer.panel_builder import PanelBuilder
 from renderer.player_colorizer import PlayerColorizer
+from renderer.health_bar import create_extra_health_sprites
 from game_engine.entities import Pickup
 from game_engine.state_machine import ClientStateAction
 from network_stack.messages.messages import ClientConnectionState
@@ -57,7 +58,7 @@ class ShopView(arcade.View):
         self,
         get_state: Callable[[], ShopRenderState],
         client_player_name: str,
-        shop_items: List[Tuple[ItemType | str, int]],
+        shop_items: List[Tuple[ItemType | str, int | None]],
         cursor_positions: List[Tuple[UUID, ItemType | str]],
         next_map_tiles: np.ndarray,
         next_map_pickups: List[Pickup],
@@ -80,7 +81,7 @@ class ShopView(arcade.View):
 
     def initialize(self):
         """Set up rendering resources after window is ready."""
-        self.zoom = min(self.window.width // 640, self.window.height // 480)
+        self.zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
 
         # Load SHOPPIC.png background (640x480)
         bg_path = os.path.join(GRAPHICS_PATH, "SHOPPIC.png")
@@ -89,7 +90,7 @@ class ShopView(arcade.View):
         self.bg_sprite.texture = bg_texture
         self.bg_sprite.scale = self.zoom
         self.bg_sprite.center_x = (640 / 2) * self.zoom
-        self.bg_sprite.center_y = self.window.height - (480 / 2) * self.zoom
+        self.bg_sprite.center_y = self.window.canvas_height - (480 / 2) * self.zoom
         self.bg_sprite_list = arcade.SpriteList(self.window.atlas)
         self.bg_sprite_list.append(self.bg_sprite)
 
@@ -188,14 +189,14 @@ class ShopView(arcade.View):
         panel_0.texture = card_panel_texture
         panel_0.scale = self.zoom
         panel_0.center_x = (card_x + card_w / 2) * self.zoom
-        panel_0.center_y = self.window.height - (card_h / 2) * self.zoom
+        panel_0.center_y = self.window.canvas_height - (card_h / 2) * self.zoom
         self.empty_card_sprites.append(panel_0)
 
         icon_panel_0 = arcade.Sprite()
         icon_panel_0.texture = icon_panel_texture
         icon_panel_0.scale = self.zoom
         icon_panel_0.center_x = (card_x + card_w + icon_size / 2) * self.zoom
-        icon_panel_0.center_y = self.window.height - (icon_size / 2) * self.zoom
+        icon_panel_0.center_y = self.window.canvas_height - (icon_size / 2) * self.zoom
         self.empty_card_sprites.append(icon_panel_0)
 
         # Slots 1..15: card panel + icon panel for other players
@@ -206,14 +207,14 @@ class ShopView(arcade.View):
             panel_sprite.texture = card_panel_texture
             panel_sprite.scale = self.zoom
             panel_sprite.center_x = (card_x + card_w / 2) * self.zoom
-            panel_sprite.center_y = self.window.height - (slot_y + card_h / 2) * self.zoom
+            panel_sprite.center_y = self.window.canvas_height - (slot_y + card_h / 2) * self.zoom
             self.empty_card_sprites.append(panel_sprite)
 
             icon_panel_sprite = arcade.Sprite()
             icon_panel_sprite.texture = icon_panel_texture
             icon_panel_sprite.scale = self.zoom
             icon_panel_sprite.center_x = (card_x + card_w + icon_size / 2) * self.zoom
-            icon_panel_sprite.center_y = self.window.height - (slot_y + icon_size / 2) * self.zoom
+            icon_panel_sprite.center_y = self.window.canvas_height - (slot_y + icon_size / 2) * self.zoom
             self.empty_card_sprites.append(icon_panel_sprite)
 
     def on_update(self, delta_time: float):  # noqa: ARG002
@@ -252,7 +253,7 @@ class ShopView(arcade.View):
 
         # Text base position (design coords: 34, 16 at 1x)
         base_x = 34 * self.zoom
-        base_y = self.window.height - 16 * self.zoom
+        base_y = self.window.canvas_height - 16 * self.zoom
         row_spacing = 14 * self.zoom
 
         # Row 0: Player name
@@ -357,7 +358,7 @@ class ShopView(arcade.View):
             if self._own_alert_alpha:
                 arcade.draw_lbwh_rectangle_filled(
                     0,
-                    self.window.height - 480 * self.zoom,
+                    self.window.canvas_height - 480 * self.zoom,
                     OWN_ALERT_WIDTH * self.zoom,
                     480 * self.zoom,
                     (*READY_ALERT_COLOR, self._own_alert_alpha),
@@ -408,7 +409,7 @@ class ShopView(arcade.View):
         sprite.texture = texture
         sprite.scale = self.zoom
         sprite.center_x = (288 + w / 2) * self.zoom
-        sprite.center_y = self.window.height - (51 + h / 2) * self.zoom
+        sprite.center_y = self.window.canvas_height - (51 + h / 2) * self.zoom
 
         self.map_preview_sprite_list = arcade.SpriteList()
         self.map_preview_sprite_list.append(sprite)
@@ -418,7 +419,7 @@ class ShopView(arcade.View):
         text = str(rounds)
         text_width = self.bitmap_text.get_text_width(text)
         center_x = 320 * self.zoom
-        screen_y = self.window.height - 120 * self.zoom
+        screen_y = self.window.canvas_height - 120 * self.zoom
         self.rounds_left_sprites = self.bitmap_text.create_text_sprites(
             text, center_x - text_width / 2, screen_y
         )
@@ -505,7 +506,7 @@ class ShopView(arcade.View):
                 bg_sprite.texture = self.card_normal_texture
             bg_sprite.scale = self.zoom
             bg_sprite.center_x = (card_left + card_w / 2) * self.zoom
-            bg_sprite.center_y = self.window.height - (card_top + card_h / 2) * self.zoom
+            bg_sprite.center_y = self.window.canvas_height - (card_top + card_h / 2) * self.zoom
             self.card_bg_sprites.append(bg_sprite)
 
         # Right grid
@@ -520,7 +521,7 @@ class ShopView(arcade.View):
             bg_sprite.texture = self.card_normal_texture
             bg_sprite.scale = self.zoom
             bg_sprite.center_x = (card_left + card_w / 2) * self.zoom
-            bg_sprite.center_y = self.window.height - (card_top + card_h / 2) * self.zoom
+            bg_sprite.center_y = self.window.canvas_height - (card_top + card_h / 2) * self.zoom
             self.card_bg_sprites.append(bg_sprite)
 
             # Proportional selected strips for other players' cursors
@@ -537,7 +538,7 @@ class ShopView(arcade.View):
                     strip_sprite.scale = self.zoom
                     strip_sprite.center_x = (card_left + card_w / 2) * self.zoom
                     strip_top = card_top + margin_top + oi * seg_h
-                    strip_sprite.center_y = self.window.height - (strip_top + seg_h / 2) * self.zoom
+                    strip_sprite.center_y = self.window.canvas_height - (strip_top + seg_h / 2) * self.zoom
                     self.card_bg_sprites.append(strip_sprite)
 
     def _build_item_cards(self) -> None:
@@ -564,8 +565,13 @@ class ShopView(arcade.View):
                     icon_sprite.texture = icon_texture
                     icon_sprite.scale = self.zoom
                     icon_sprite.center_x = (card_left + 17 + 15) * self.zoom
-                    icon_sprite.center_y = self.window.height - (card_top + 3 + 15) * self.zoom
+                    icon_sprite.center_y = self.window.canvas_height - (card_top + 3 + 15) * self.zoom
+                    if price is None:
+                        icon_sprite.alpha = 165
                     self.card_icon_sprites.append(icon_sprite)
+
+                if item_type == READY_ITEM or price is None:
+                    continue
 
                 # Price text: centered in box (12,36)-(52,44) relative to card
                 price_text = str(price)
@@ -573,7 +579,7 @@ class ShopView(arcade.View):
                 box_left = card_left + 12
                 box_width = 40  # 52 - 12
                 text_x = (box_left + box_width / 2) * self.zoom - text_width / 2
-                text_y = self.window.height - (card_top + 36) * self.zoom
+                text_y = self.window.canvas_height - (card_top + 36) * self.zoom
                 price_sprites = self.bitmap_text.create_text_sprites(
                     price_text, text_x, text_y, color=(255, 255, 0, 255)
                 )
@@ -639,7 +645,7 @@ class ShopView(arcade.View):
             bar_sprite.width = 5 * self.zoom
             bar_sprite.height = bar_height * self.zoom
             bar_sprite.center_x = bar_x_center * self.zoom
-            bar_sprite.center_y = self.window.height - bar_y_center * self.zoom
+            bar_sprite.center_y = self.window.canvas_height - bar_y_center * self.zoom
             bar_sprite.color = player_color
             self.quantity_bar_sprites.append(bar_sprite)
 
@@ -702,7 +708,7 @@ class ShopView(arcade.View):
                 bar.width = bar_width * self.zoom
                 bar.height = fill * self.zoom
                 bar.center_x = bar_x_center * self.zoom
-                bar.center_y = self.window.height - fill_center_y * self.zoom
+                bar.center_y = self.window.canvas_height - fill_center_y * self.zoom
                 bar.color = player.color
                 self.overview_bar_sprites.append(bar)
 
@@ -728,7 +734,7 @@ class ShopView(arcade.View):
         self._alert_rects = [
             (
                 card_x * self.zoom,
-                self.window.height - (i + 2) * card_h * self.zoom,
+                self.window.canvas_height - (i + 2) * card_h * self.zoom,
                 card_w * self.zoom,
                 card_h * self.zoom,
             )
@@ -764,12 +770,12 @@ class ShopView(arcade.View):
                 card_sprite.texture = card_texture
                 card_sprite.scale = self.zoom
                 card_sprite.center_x = (card_x + card_w / 2) * self.zoom
-                card_sprite.center_y = self.window.height - (card_top + card_h / 2) * self.zoom
+                card_sprite.center_y = self.window.canvas_height - (card_top + card_h / 2) * self.zoom
                 self.other_player_sprites.append(card_sprite)
 
             # Player name at card-relative (8, 1)
             name_x = (card_x + 8) * self.zoom
-            name_y = self.window.height - (card_top + 1) * self.zoom
+            name_y = self.window.canvas_height - (card_top + 1) * self.zoom
             name_sprites = self.bitmap_text.create_text_sprites(
                 player.name, name_x, name_y
             )
@@ -778,7 +784,7 @@ class ShopView(arcade.View):
 
             # Dig power at card-relative (26, 11) in red
             dp_x = (card_x + 26) * self.zoom
-            dp_y = self.window.height - (card_top + 11) * self.zoom
+            dp_y = self.window.canvas_height - (card_top + 11) * self.zoom
             dp_sprites = self.bitmap_text.create_text_sprites(
                 str(player.get_dig_power()), dp_x, dp_y, color=(255, 0, 0, 255)
             )
@@ -787,27 +793,19 @@ class ShopView(arcade.View):
 
             # Money at card-relative (26, 21) in yellow
             money_x = (card_x + 26) * self.zoom
-            money_y = self.window.height - (card_top + 21) * self.zoom
+            money_y = self.window.canvas_height - (card_top + 21) * self.zoom
             money_sprites = self.bitmap_text.create_text_sprites(
                 str(player.money), money_x, money_y, color=(255, 255, 0, 255)
             )
             for sprite in money_sprites:
                 self.other_player_info_sprites.append(sprite)
 
-            # Extra HP bar: 1px per 50 HP over base 100, same style as inventory bars
-            extra_hp = max(0, player.health - 100)
-            if extra_hp > 0:
-                bar_h = extra_hp // 50
-                bar_x = (card_x + card_w - 8 + 2.5) * self.zoom
-                bar_bottom_y = card_top + card_h - 4
-                bar = arcade.Sprite()
-                bar.texture = self.white_texture
-                bar.width = 5 * self.zoom
-                bar.height = bar_h * self.zoom
-                bar.center_x = bar_x
-                bar.center_y = self.window.height - (bar_bottom_y - bar_h / 2) * self.zoom
-                bar.color = player.color
-                self.other_player_info_sprites.append(bar)
+            # Extra HP layers over the health bar (same as in-game cards)
+            self.other_player_info_sprites.extend(
+                create_extra_health_sprites(
+                    player.health, card_x, card_top, self.zoom, self.window.canvas_height
+                )
+            )
 
             # Cursor item icon: 30x30 sprite anchored to right edge of card
             cursor_item = cursor_lookup.get(player.id)
@@ -820,7 +818,7 @@ class ShopView(arcade.View):
                     icon_sprite.texture = icon_texture
                     icon_sprite.scale = self.zoom
                     icon_sprite.center_x = (icon_left + 15) * self.zoom
-                    icon_sprite.center_y = self.window.height - (icon_top + 15) * self.zoom
+                    icon_sprite.center_y = self.window.canvas_height - (icon_top + 15) * self.zoom
                     self.other_player_info_sprites.append(icon_sprite)
 
                     # Item count at top-left of icon (1px inset) — bombs only
@@ -829,7 +827,7 @@ class ShopView(arcade.View):
                         count_sprites = self.bitmap_text.create_text_sprites(
                             str(count),
                             (icon_left + 1) * self.zoom,
-                            self.window.height - (icon_top + 1) * self.zoom,
+                            self.window.canvas_height - (icon_top + 1) * self.zoom,
                         )
                         for sprite in count_sprites:
                             self.other_player_info_sprites.append(sprite)

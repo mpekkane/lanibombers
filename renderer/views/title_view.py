@@ -30,9 +30,9 @@ class TitleView(arcade.View):
         self._elapsed = 0.0
         self._ready = False
 
-        self._zoom = min(self.window.width // 640, self.window.height // 480)
-        self._cx = self.window.width / 2
-        self._cy = self.window.height / 2
+        self._zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
+        self._cx = self.window.canvas_width / 2
+        self._cy = self.window.canvas_height / 2
         self._base_w = 640 * self._zoom
         self._base_h = 480 * self._zoom
 
@@ -122,8 +122,8 @@ class TitleView(arcade.View):
             flash_margin = self._shake_amp * 2
             flash_rect = arcade.XYWH(
                 cx, cy,
-                self.window.width + flash_margin,
-                self.window.height + flash_margin,
+                self.window.canvas_width + flash_margin,
+                self.window.canvas_height + flash_margin,
             )
             arcade.draw_rect_filled(flash_rect, (255, 255, 255, flash_alpha))
 

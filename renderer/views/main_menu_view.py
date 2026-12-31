@@ -23,11 +23,11 @@ class MainMenuView(arcade.View):
     def on_show_view(self):
         self.window.background_color = arcade.color.BLACK
         self._selected = 0
-        self._zoom = min(self.window.width // 640, self.window.height // 480)
+        self._zoom = min(self.window.canvas_width // 640, self.window.canvas_height // 480)
         self._bg_texture = arcade.load_texture(os.path.join(_GRAPHICS_PATH, "MAIN3.png"))
         self._bg_rect = arcade.XYWH(
-            self.window.width / 2,
-            self.window.height / 2,
+            self.window.canvas_width / 2,
+            self.window.canvas_height / 2,
             640 * self._zoom,
             480 * self._zoom,
         )
@@ -38,8 +38,8 @@ class MainMenuView(arcade.View):
         z = self._zoom
         img_x = _SEL_X
         img_y = _SEL_BASE_Y + n * _SEL_STEP_Y
-        screen_x = self.window.width / 2 + (img_x - 320) * z
-        screen_y = self.window.height / 2 + (480 - img_y - 240) * z
+        screen_x = self.window.canvas_width / 2 + (img_x - 320) * z
+        screen_y = self.window.canvas_height / 2 + (480 - img_y - 240) * z
         return screen_x, screen_y
 
     def on_draw(self):

@@ -36,6 +36,8 @@ class ToolType(IntEnum):
             return ToolType.KEVLAR_VEST
         elif string == "medpack":
             return ToolType.MEDPACK
+        elif string == "crate":
+            return ToolType.CRATE
         else:
             raise ValueError("Unknown tool string")
 

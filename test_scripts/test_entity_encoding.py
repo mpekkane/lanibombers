@@ -10,10 +10,26 @@ from game_engine.entities import (
     EntityState,
     Bomb, BombType, Direction, DynamicEntity, EntityType, Pickup, Player, ToolType,
 )
+from game_engine.game_engine import GameEngine
 from network_stack.messages.messages import GameState
 
 
 class EntityEncodingTests(unittest.TestCase):
+    def test_death_penalty_keeps_integer_money_in_game_state(self):
+        for fraction, balance, expected in ((None, 101, 101), (0, 101, 0), (0.5, 101, 50), (0.29, 100, 29)):
+            with self.subTest(fraction=fraction):
+                engine = GameEngine(3, 3, death_penalty=fraction)
+                player = Player(name="Player", x=1.5, y=1.5, money=balance)
+                engine._create_player(player)
+                damage = np.zeros((3, 3), dtype=int)
+                damage[1, 1] = player.health
+
+                engine._damage_entities_in_area(damage, uuid4())
+
+                self.assertEqual(player.state, EntityState.DEAD)
+                state = GameState.from_render(engine.get_render_state())
+                self.assertEqual(GameState.from_bytes(state.to_bytes()).players[0].money, expected)
+
     def test_monster_states_and_health(self):
         for entity_type in EntityType:
             for direction in Direction:

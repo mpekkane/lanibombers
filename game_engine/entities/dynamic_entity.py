@@ -4,6 +4,8 @@ from enum import IntEnum
 import struct
 from uuid import UUID
 from game_engine.entities.game_object import GameObject
+from cfg import value_limits as limits
+from common.logger import get_logger
 
 
 class EntityState(IntEnum):
@@ -62,6 +64,7 @@ class DynamicEntity(GameObject):
 
     x: float = 0.0
     y: float = 0.0
+    health: int = min(100, limits.HEALTH_MAX)
     direction: Direction = Direction.DOWN
     entity_type: EntityType = EntityType.PLAYER
     name: str = ""
@@ -76,8 +79,8 @@ class DynamicEntity(GameObject):
 
     def to_bytes(self) -> bytes:
         """Encode the entity fields used by client rendering and extrapolation."""
-        if not 0 <= self.health < 1 << 10:
-            raise ValueError("Entity health must fit in 10 bits")
+        if not 0 <= self.health <= limits.HEALTH_MAX:
+            raise ValueError(f"Entity health must be between 0 and {limits.HEALTH_MAX}")
         state = EntityState(self.state)
         if state == EntityState.PUSH:
             state = EntityState.WALK
@@ -112,9 +115,13 @@ class DynamicEntity(GameObject):
             return True
         return False
 
-    def add_money(self, amount: int):
+    def add_money(self, amount: int) -> bool:
         """Add money to the entity."""
+        if not 0 <= self.money + amount <= limits.MONEY_MAX:
+            get_logger().warning("Skipped money adjustment for %s: balance out of range", self.name)
+            return False
         self.money += amount
+        return True
 
     def is_alive(self) -> bool:
         return self.state != EntityState.DEAD
@@ -136,7 +143,7 @@ class DynamicEntity(GameObject):
         )
 
     def push_power(self) -> float:
-        return 0.25
+        return 0.6
 
     @staticmethod
     def create_grenade(

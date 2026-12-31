@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import queue
+from collections import deque
 from pathlib import Path
 from typing import Optional
 
@@ -63,6 +64,18 @@ def setup_logger(
 
 def get_logger() -> logging.Logger:
     return logging.getLogger(_LOGGER_NAME)
+
+
+def read_log_tail(path: Path, max_lines: int) -> list[str]:
+    if max_lines <= 0:
+        return []
+    try:
+        with path.open(encoding="utf-8", errors="replace") as log:
+            return [line.rstrip("\n") for line in deque(log, maxlen=max_lines)]
+    except FileNotFoundError:
+        return [f"No log file: {path}"]
+    except OSError as exc:
+        return [f"Could not read log file: {exc}"]
 
 
 def stop_logger() -> None:

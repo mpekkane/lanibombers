@@ -27,6 +27,7 @@ def main():
     ]
 
     window = arcade.Window(WINDOW_WIDTH, WINDOW_HEIGHT, "Scoreboard Test", vsync=True)
+    window.canvas_width, window.canvas_height = window.width, window.height
     view = ScoreboardView(players)
     window.show_view(view)
     arcade.run()

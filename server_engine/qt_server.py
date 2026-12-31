@@ -12,10 +12,18 @@ from typing import Optional, Any
 import yaml
 
 from common.config_reader import resource_path
+from common.item_dictionary import ItemType, get_item_name
+from common.logger import get_logger
+from common.player_constants import DEFAULT_DEATH_PENALTY
+from cfg.value_limits import ValueLimitError
 from network_stack.shared.web_utils import get_local_ip
-from game_engine.session_parser import COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer
+from game_engine.session_parser import (
+    COMBO_WEIGHT_LABELS, ScoringType, Session, SessionPlayer,
+    parse_death_penalty, parse_plant_cooldown, parse_reset_plant_cooldown_on_switch,
+)
 from game_engine.shop_pricing import (
-    MARKET_FIELDS, MarketParameters, MarketType, parse_market_increment,
+    MARKET_FIELDS, SHOP_ITEMS, MarketParameters, MarketType,
+    encode_banned_items, parse_banned_items, parse_market_increment,
 )
 from game_engine.spawn_points import SpawnType
 
@@ -35,8 +43,10 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QLineEdit,
     QSplitter,
     QDialog,
+    QScrollArea,
     QComboBox,
     QSpinBox,
     QDoubleSpinBox,
@@ -192,7 +202,11 @@ class QtBomberServer(BomberServerBase):
             use_lights=use_lights,
         )
 
-        self.session_config = self._load_session_config_dict(self.session_path)
+        try:
+            self.session_config = self._load_session_config_dict(self.session_path)
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored session configuration: %s", exc)
+            self.session_config = self._default_session_config_dict()
         self.debug_prints = False
 
     ##################
@@ -266,8 +280,6 @@ class QtBomberServer(BomberServerBase):
         return True
 
     def ui_fatal_error(self, message: str) -> None:
-        from common.logger import get_logger
-
         get_logger().error(message)
         if self.app is not None:
             QMessageBox.critical(self.win, "Server error", message)
@@ -532,8 +544,8 @@ class QtBomberServer(BomberServerBase):
         QPushButton#startBtn:hover {{ background: #15803d; }}
         QPushButton#sessionBtn {{ background: #2563eb; }}
         QPushButton#sessionBtn:hover {{ background: #1d4ed8; }}
-        QPushButton#quitBtn {{ background: #dc2626; }}
-        QPushButton#quitBtn:hover {{ background: #b91c1c; }}
+        QPushButton#quitBtn, QPushButton#banItem:checked {{ background: #dc2626; }}
+        QPushButton#quitBtn:hover, QPushButton#banItem:checked:hover {{ background: #b91c1c; }}
         QPushButton:disabled {{ background: #334155; color: #94a3b8; }}
         QPushButton#alertBtn {{
             min-width: {px(54)}px;
@@ -587,7 +599,8 @@ class QtBomberServer(BomberServerBase):
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ height: 0; width: 0; }}
 
         /* Dialogs */
-        QDialog {{ background: #0b1220; }}
+        QDialog, QScrollArea#bannedItemsScroll, QWidget#bannedItemsContent {{ background: #0b1220; }}
+        QScrollArea#bannedItemsScroll {{ border: none; }}
         QLabel {{ font-size: {px(15)}px; }}
         QLabel#dialogTitle {{ font-size: {px(22)}px; font-weight: 800; color: #f8fafc; }}
         QLabel#dialogHint {{ color: #6b7c99; font-size: {px(13)}px; }}
@@ -612,8 +625,8 @@ class QtBomberServer(BomberServerBase):
             background: #233048; color: #e5e9f0;
         }}
         QPushButton[kind="dialog"]:hover {{ background: #2d3c59; }}
-        QPushButton#primary {{ background: #16a34a; color: white; }}
-        QPushButton#primary:hover {{ background: #15803d; }}
+        QPushButton#primary, QPushButton#banItem:!checked {{ background: #16a34a; color: white; }}
+        QPushButton#primary:hover, QPushButton#banItem:!checked:hover {{ background: #15803d; }}
         QListWidget#maps {{
             background: #0b1322; border: 1px solid #1d2740; border-radius: {px(10)}px;
             padding: {px(6)}px; font-size: {px(14)}px;
@@ -808,6 +821,7 @@ class QtBomberServer(BomberServerBase):
             "starting_money": getattr(self.session, "starting_money", 500),
             "floating_market": self.session.floating_market,
             "market_increment": self.session.market_increment,
+            "banned_items": encode_banned_items(self.session.banned_items),
             **asdict(self.session.market_parameters),
             "damage_multiplier": getattr(self.session, "damage_multiplier", 1.0),
             "speed_multiplier": getattr(self.session, "speed_multiplier", 1.0),
@@ -816,7 +830,10 @@ class QtBomberServer(BomberServerBase):
             "count_monster_kills": self.session.count_monster_kills,
             **{key: getattr(self.session, key) for key in COMBO_WEIGHT_LABELS},
             "round_time": int(getattr(self.session, "round_time", 60)),
+            "plant_cooldown": self.session.plant_cooldown,
+            "reset_plant_cooldown_on_switch": self.session.reset_plant_cooldown_on_switch,
             "money_inject": int(getattr(self.session, "money_inject", 500)),
+            "death_penalty": self.session.death_penalty,
             "base_dig_power": int(getattr(self.session, "base_dig_power", 1)),
             "maps": [],
         }
@@ -839,6 +856,8 @@ class QtBomberServer(BomberServerBase):
         )
         config.update(asdict(MarketParameters.from_config(config)))
         config["market_increment"] = parse_market_increment(config.get("market_increment", 1))
+        if "banned_items" in config:
+            config["banned_items"] = encode_banned_items(parse_banned_items(config))
         config["damage_multiplier"] = float(config["damage_multiplier"])
         config["speed_multiplier"] = float(config["speed_multiplier"])
         spawn_type = config["spawn_type"]
@@ -852,7 +871,12 @@ class QtBomberServer(BomberServerBase):
         for key in COMBO_WEIGHT_LABELS:
             config[key] = float(config.get(key, 1.0))
         config["round_time"] = int(config["round_time"])
+        config["plant_cooldown"] = parse_plant_cooldown(config.get("plant_cooldown", 0.0))
+        config["reset_plant_cooldown_on_switch"] = parse_reset_plant_cooldown_on_switch(
+            config.get("reset_plant_cooldown_on_switch", False)
+        )
         config["money_inject"] = int(config["money_inject"])
+        config["death_penalty"] = parse_death_penalty(config.get("death_penalty", DEFAULT_DEATH_PENALTY))
         config["base_dig_power"] = int(config["base_dig_power"])
         if not isinstance(config["maps"], list):
             config["maps"] = []
@@ -862,9 +886,7 @@ class QtBomberServer(BomberServerBase):
         maps_dir = resource_path("assets/maps")
         files = sorted(p.name for p in maps_dir.glob("*.MNE"))
         files.extend(sorted(p.name for p in maps_dir.glob("*.MNL")))
-        if "RANDOM" not in files:
-            files.append("RANDOM")
-        return files
+        return ["RANDOM", *files]
 
     def _map_display_name(self, file_name: str) -> str:
         if file_name == "RANDOM":
@@ -939,7 +961,11 @@ class QtBomberServer(BomberServerBase):
             QMessageBox.critical(self.win, "Session apply failed", str(exc))
             return False
 
-        new_session = Session.parse_session(str(self.runtime_session_path))
+        try:
+            new_session = Session.parse_session(str(self.runtime_session_path))
+        except ValueLimitError as exc:
+            self.log(f"Ignored session configuration: {exc}")
+            return False
         if not new_session.valid:
             QMessageBox.critical(
                 self.win,
@@ -997,7 +1023,7 @@ def _make_dialog_button(text: str, primary: bool = False) -> QPushButton:
 class SessionEditorDialog(QDialog):
     """Edit session parameters and the map rotation."""
 
-    def __init__(self, server: "QtBomberServer", config: dict[str, Any], parent=None) -> None:
+    def __init__(self, server: QtBomberServer, config: dict[str, Any], parent=None) -> None:
         super().__init__(parent)
         self.server = server
         self.setWindowTitle("Session Setup")
@@ -1005,6 +1031,7 @@ class SessionEditorDialog(QDialog):
         self.resize(720, 760)
 
         config = server._normalize_session_config_dict(config)
+        self.banned_items = set(parse_banned_items(config))
         self.map_entries: list[dict[str, Any]] = [
             server._normalize_map_entry_for_editor(e) for e in config.get("maps", [])
         ]
@@ -1100,6 +1127,10 @@ class SessionEditorDialog(QDialog):
         self.market_type.currentIndexChanged.connect(update_market_visibility)
         update_market_visibility()
 
+        ban_weapons = _make_dialog_button("Ban weapons")
+        ban_weapons.clicked.connect(self._open_banned_items)
+        form.addRow(ban_weapons)
+
         form.addRow("Damage multiplier", self.damage)
         form.addRow("Speed multiplier", self.speed)
         form.addRow("Spawn type", self.spawn)
@@ -1125,7 +1156,24 @@ class SessionEditorDialog(QDialog):
         self.scoring_type.currentIndexChanged.connect(update_combo_weight_visibility)
         update_combo_weight_visibility()
         form.addRow("Round time (s)", self.round_time)
+        self.plant_cooldown = QLineEdit(str(config["plant_cooldown"]))
+        form.addRow("Plant cooldown (s)", self.plant_cooldown)
+        self.reset_plant_cooldown_on_switch = QCheckBox()
+        self.reset_plant_cooldown_on_switch.setChecked(config["reset_plant_cooldown_on_switch"])
+        form.addRow("Reset plant cooldown on weapon switch", self.reset_plant_cooldown_on_switch)
         form.addRow("Money after each round", self.money_inject)
+        self.death_penalty_enabled = QCheckBox()
+        self.death_penalty = QDoubleSpinBox()
+        self.death_penalty.setRange(0, 1)
+        self.death_penalty.setDecimals(4)
+        self.death_penalty.setSingleStep(0.05)
+        form.addRow("Death penalty", self.death_penalty_enabled)
+        form.addRow("Money kept on death", self.death_penalty)
+        self.death_penalty_enabled.toggled.connect(
+            lambda enabled: form.setRowVisible(self.death_penalty, enabled)
+        )
+        self._load_death_penalty(config["death_penalty"])
+        form.setRowVisible(self.death_penalty, self.death_penalty_enabled.isChecked())
         form.addRow("Base dig power", self.base_dig_power)
         root.addLayout(form)
 
@@ -1255,6 +1303,37 @@ class SessionEditorDialog(QDialog):
 
     # --- collect / actions ---
 
+    def _open_banned_items(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Ban weapons")
+        dialog.resize(430, 560)
+        layout = QVBoxLayout(dialog)
+        scroll = QScrollArea()
+        scroll.setObjectName("bannedItemsScroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName("bannedItemsContent")
+        form = QFormLayout(content)
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+        close = _make_dialog_button("Done")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+
+        def toggle(item: ItemType, button: QPushButton, banned: bool) -> None:
+            self.banned_items.symmetric_difference_update({item})
+            button.setText("Unban" if banned else "Ban")
+
+        for item in SHOP_ITEMS:
+            banned = item in self.banned_items
+            button = _make_dialog_button("Unban" if banned else "Ban")
+            button.setObjectName("banItem")
+            button.setCheckable(True)
+            button.setChecked(banned)
+            button.toggled.connect(lambda banned, item=item, button=button: toggle(item, button, banned))
+            form.addRow(get_item_name(item) or item.name, button)
+        dialog.exec()
+
     def _load_market_inputs(self, config: dict[str, Any]) -> None:
         for key, widget in self.market_inputs.items():
             if isinstance(widget, QCheckBox):
@@ -1262,11 +1341,16 @@ class SessionEditorDialog(QDialog):
             else:
                 widget.setValue(config[key])
 
+    def _load_death_penalty(self, fraction: float | None) -> None:
+        self.death_penalty.setValue(DEFAULT_DEATH_PENALTY if fraction is None else fraction)
+        self.death_penalty_enabled.setChecked(fraction is not None)
+
     def _collect(self) -> Optional[dict[str, Any]]:
         try:
             config = {
                 "starting_money": int(self.money.value()),
                 "floating_market": MarketType(self.market_type.currentData()),
+                "banned_items": encode_banned_items(self.banned_items),
                 **{
                     key: widget.isChecked() if isinstance(widget, QCheckBox) else widget.value()
                     for key, widget in self.market_inputs.items()
@@ -1278,7 +1362,10 @@ class SessionEditorDialog(QDialog):
                 "count_monster_kills": self.count_monster_kills.isChecked(),
                 **{key: weight.value() for key, weight in self.combo_weights.items()},
                 "round_time": int(self.round_time.value()),
+                "plant_cooldown": self.plant_cooldown.text(),
+                "reset_plant_cooldown_on_switch": self.reset_plant_cooldown_on_switch.isChecked(),
                 "money_inject": int(self.money_inject.value()),
+                "death_penalty": self.death_penalty.value() if self.death_penalty_enabled.isChecked() else None,
                 "base_dig_power": int(self.base_dig_power.value()),
                 "maps": [self.server._map_entry_to_yaml_value(e) for e in self.map_entries],
             }
@@ -1322,12 +1409,17 @@ class SessionEditorDialog(QDialog):
         )
         if not filename:
             return
-        config = self.server._load_session_config_dict(Path(filename))
+        try:
+            config = self.server._load_session_config_dict(Path(filename))
+        except ValueLimitError as exc:
+            get_logger().warning("Ignored session configuration: %s", exc)
+            return
         self.money.setValue(int(config["starting_money"]))
         self.market_type.setCurrentIndex(
             self.market_type.findData(int(config["floating_market"]))
         )
         self._load_market_inputs(config)
+        self.banned_items = set(parse_banned_items(config))
         self.damage.setValue(float(config["damage_multiplier"]))
         self.speed.setValue(float(config["speed_multiplier"]))
         self.spawn.setCurrentText(config["spawn_type"].to_string())
@@ -1338,7 +1430,10 @@ class SessionEditorDialog(QDialog):
         for key, weight in self.combo_weights.items():
             weight.setValue(config[key])
         self.round_time.setValue(int(config["round_time"]))
+        self.plant_cooldown.setText(str(config["plant_cooldown"]))
+        self.reset_plant_cooldown_on_switch.setChecked(config["reset_plant_cooldown_on_switch"])
         self.money_inject.setValue(int(config["money_inject"]))
+        self._load_death_penalty(config["death_penalty"])
         self.base_dig_power.setValue(int(config["base_dig_power"]))
         self.map_entries = [
             self.server._normalize_map_entry_for_editor(e) for e in config.get("maps", [])
@@ -1363,8 +1458,6 @@ class MapEditorDialog(QDialog):
         self.resize(560, 620)
 
         map_files = server._discover_map_files_for_editor()
-        if "RANDOM" not in map_files:
-            map_files.append("RANDOM")
         self._files = map_files
 
         current_file = str(entry.get("file", "RANDOM"))
@@ -1383,6 +1476,8 @@ class MapEditorDialog(QDialog):
         top.setHorizontalSpacing(18)
         top.setVerticalSpacing(12)
         self.map_combo = QComboBox()
+        self.map_combo.setStyleSheet("QComboBox { combobox-popup: 0; }")
+        self.map_combo.setMaxVisibleItems(10)
         for name in map_files:
             self.map_combo.addItem(server._map_display_name(name), userData=name)
         self.map_combo.setCurrentIndex(map_files.index(current_file))

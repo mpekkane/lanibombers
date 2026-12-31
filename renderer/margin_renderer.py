@@ -12,6 +12,7 @@ from game_engine.entities.player import Player
 from renderer.bitmap_text import BitmapText
 from renderer.panel_builder import PanelBuilder
 from renderer.player_colorizer import PlayerColorizer
+from renderer.health_bar import create_extra_health_sprites
 from PIL import Image
 from common.item_dictionary import ItemType, get_item_icon
 from common.bomb_dictionary import BombType
@@ -195,6 +196,11 @@ class MarginRenderer:
                     self.screen_height - (card_top + 2 + overlay_height / 2) * self.zoom
                 )
                 self.damage_overlay_sprites.append(damage_overlay)
+            self.damage_overlay_sprites.extend(
+                create_extra_health_sprites(
+                    player.health, self.card_x, card_top, self.zoom, self.screen_height
+                )
+            )
 
             # Selected weapon
             icon_texture = self.icon_textures.get(player.selected_type)

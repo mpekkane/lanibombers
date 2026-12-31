@@ -221,13 +221,10 @@ def test_bomb_placed_on_teleport_without_free_tile_is_cancelled(monkeypatch):
 
 
 class FirstChoice:
-    """Deterministic RNG: always the first option, no shuffling."""
+    """Deterministic RNG: always the first option."""
 
     def choice(self, options):
         return options[0]
-
-    def shuffle(self, options):
-        pass
 
 
 def test_teleported_object_never_lands_on_a_teleport(monkeypatch):

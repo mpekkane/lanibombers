@@ -11,6 +11,7 @@ from typing import Dict, List, Optional
 from common.bomb_dictionary import BombType, BOMB_TYPE_TO_ICON
 from renderer.bitmap_text import BitmapText
 from renderer.player_colorizer import PlayerColorizer
+from renderer.health_bar import create_extra_health_sprites
 from game_engine.entities.player import Player
 
 
@@ -83,6 +84,7 @@ class HeaderRenderer:
         self.damage_overlay.texture = arcade.Texture(black_image, name="damage_overlay")
         self.damage_overlay.visible = False
         self.damage_overlay_sprites.append(self.damage_overlay)
+        self.extra_health_sprites = arcade.SpriteList()
         self.current_health = None
 
         # Bitmap text for header
@@ -210,6 +212,10 @@ class HeaderRenderer:
                 self.damage_overlay.visible = True
             else:
                 self.damage_overlay.visible = False
+            self.extra_health_sprites = arcade.SpriteList()
+            self.extra_health_sprites.extend(create_extra_health_sprites(
+                client_player.health, 0, 0, self.zoom, self.screen_height
+            ))
 
         # Update inventory icons (only recreate if changed)
         # inventory is List[Tuple[BombType, int]]
@@ -295,6 +301,7 @@ class HeaderRenderer:
         """Draw all header UI sprite lists."""
         self.header_sprite_list.draw(pixelated=True)
         self.damage_overlay_sprites.draw(pixelated=True)
+        self.extra_health_sprites.draw(pixelated=True)
         self.player_name_sprites.draw(pixelated=True)
         self.dig_power_sprites.draw(pixelated=True)
         self.money_sprites.draw(pixelated=True)

@@ -10,6 +10,10 @@ from game_engine.entities.dynamic_entity import Direction, EntityState
 from game_engine.entities.tile import Tile
 
 from test_scripts.movement_harness import World
+from test_scripts.movement_reference import PUSH_TIME
+
+PUSHED = 1.0 + PUSH_TIME        # time of the push event when pushing starts at 1.0
+MID_PUSH = 1.0 + PUSH_TIME / 2
 
 
 # ---------------------------------------------------------------- digging
@@ -67,10 +71,10 @@ def test_push_moves_boulder_and_actor_crosses_boundary(monkeypatch):
     w = World(monkeypatch, ["#######", "#P.B..#", "#######"])
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
-    w.run_until(2.0)
+    w.run_until(MID_PUSH)
     assert p.state == EntityState.PUSH
     assert (p.x, p.y) == (2.5, 1.5)
-    w.run_until(3.0)
+    w.run_until(PUSHED)
     assert w.tile(4, 1).is_boulder()
     assert not w.tile(3, 1).solid
     assert (p.x, p.y) == (3.0, 1.5)
@@ -113,7 +117,7 @@ def test_bomb_is_pushed_like_a_boulder(monkeypatch):
     w = World(monkeypatch, ["#######", "#P.o..#", "#######"])
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
-    w.run_until(3.0)
+    w.run_until(PUSHED)
     assert w.bomb_at(4, 1) is not None
     assert w.bomb_at(3, 1) is None
 
@@ -124,7 +128,7 @@ def test_cracker_barrel_blocks_and_is_pushed(monkeypatch):
                                placed_at=-1.0, owner_id=uuid4()))
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
-    w.run_until(2.0)
+    w.run_until(MID_PUSH)
     assert p.state == EntityState.PUSH
 
 
@@ -132,7 +136,7 @@ def test_push_interrupt_loses_progress(monkeypatch):
     w = World(monkeypatch, ["#######", "#P.B..#", "#######"])
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
-    w.command(p, Action.STOP, at=2.0)
+    w.command(p, Action.STOP, at=MID_PUSH)
     assert (p.x, p.y) == (2.5, 1.5)
     assert p.state == EntityState.IDLE
     assert w.tile(3, 1).is_boulder()
@@ -144,9 +148,9 @@ def test_push_event_rechecks_front_tile(monkeypatch):
     w = World(monkeypatch, ["#######", "#P.B..#", "#######"])
     p = w.actors["P"]
     w.command(p, Action.RIGHT, at=0.0)
-    w.run_until(2.0)
+    w.run_until(MID_PUSH)
     w.engine.set_tile(3, 1, Tile.create_empty())
-    w.run_until(3.0)
+    w.run_until(PUSHED)
     assert p.state == EntityState.WALK
     assert (p.x, p.y) == (2.5, 1.5)
 

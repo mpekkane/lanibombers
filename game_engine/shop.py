@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import List, Optional, Union, Tuple
+from cfg import value_limits as limits
 from common.bomb_dictionary import BombType
 from common.item_dictionary import PowerupType, READY_ITEM, ItemType
 from game_engine.session_parser import (
@@ -10,6 +12,7 @@ from game_engine.render_state import RenderState, ShopRenderState
 from common.tile_dictionary import EMPTY_TILE_ID, DIRT_TILE_ID, ROCK1_TILE_ID
 import random
 from game_engine.entities.pickup import Pickup, PickupType
+from game_engine.entities.player import add_bomb_to_inventory
 import numpy as np
 from game_engine.entities.tool import TOOL_DIG_POWER, ToolType, KEVLAR_HEALTH_BOOST
 from uuid import UUID
@@ -25,12 +28,13 @@ class Shop:
         market_type: MarketType,
         market_increment: int = 1,
         market_parameters: MarketParameters = MarketParameters(),
+        banned_items: frozenset[ItemType] = frozenset(),
     ) -> None:
         self.players = players
         self.log = get_logger()
         self.market_type = market_type
 
-        self.pricing = ShopPricing(market_type, market_increment, market_parameters)
+        self.pricing = ShopPricing(market_type, market_increment, market_parameters, banned_items)
         self.items = self.pricing.get_items()
 
         self.COLS = 4
@@ -197,25 +201,25 @@ class Shop:
 
         raise ValueError("Unknown player")
 
-    def purchase_current(self, id: UUID) -> None:
+    def purchase_current(self, id: UUID) -> bool:
         uid, idx = self.get_player_cursor_index(id)
         player = self.get_player_by_id(id)
         if player is None:
-            return
+            return False
         return self.purchase(idx, player.name)
 
-    def sell_current(self, id: UUID) -> None:
+    def sell_current(self, id: UUID) -> bool:
         uid, idx = self.get_player_cursor_index(id)
         player = self.get_player_by_id(id)
         if player is None:
-            return
+            return False
         return self.sell(idx, player.name)
 
-    def purchase(self, item_index: int, player_name: str) -> None:
+    def purchase(self, item_index: int, player_name: str) -> bool:
         item, price = self.items[item_index]
         client_player = self.get_player(player_name)
-        if client_player is None:
-            return
+        if client_player is None or price is None:
+            return False
 
         # Ready button is special
         if item == READY_ITEM:
@@ -230,86 +234,89 @@ class Shop:
                     break
             if all_ready:
                 self.log.info("INFO: All ready on shop.")
-            return
+            return True
 
-        if client_player.money < price:
-            return
+        balance = client_player.money - price
+        if balance < 0:
+            return False
+        if balance > limits.MONEY_MAX:
+            self.log.warning("Skipped purchase for %s: balance out of range", player_name)
+            return False
+
+        if isinstance(item, PowerupType):
+            if not self.apply_powerup(client_player, item):
+                return False
+        elif not add_bomb_to_inventory(client_player.inventory, item):
+            self.log.warning("Skipped purchase for %s: bomb inventory limit", player_name)
+            return False
 
         # purchase successful
-        client_player.money -= price
+        client_player.money = balance
         self.pricing.purchase(item)
         self.items = self.pricing.get_items()
+        return True
 
-        # Powerups apply immediately, not added to bomb inventory
-        if isinstance(item, PowerupType):
-            self.apply_powerup(client_player, item)
-            return
-
-        # Add bomb to inventory or increment existing count
-        for i, (bt, count) in enumerate(client_player.inventory):
-            if bt == item:
-                client_player.inventory[i] = (bt, count + 1)
-                return
-        client_player.inventory.append((item, 1))
-
-    def sell(self, item_index: int, player_name: str) -> None:
+    def sell(self, item_index: int, player_name: str) -> bool:
         item, price = self.items[item_index]
         client_player = self.get_player(player_name)
-        if client_player is None:
-            return
+        if client_player is None or price is None:
+            return False
 
         # Ready button is special
         if item == READY_ITEM:
             for i, (name, state) in enumerate(self.state):
                 if name == player_name:
                     self.state[i] = (name, False)
-        elif isinstance(item, BombType):
-            in_inventory = False
-            for i, (bt, count) in enumerate(client_player.inventory):
-                if bt == item:
-                    if count > 0:
-                        in_inventory = True
-            if not in_inventory:
-                return
-
-            # Add bomb to inventory or increment existing count
-            for i, (bt, count) in enumerate(client_player.inventory):
-                if bt == item:
-                    client_player.inventory[i] = (bt, count - 1)
-
-            # sell succesful
-            self.pricing.sell(item)
-            self.items = self.pricing.get_items()
-            # price is updated before the sell to avoid infite money making
-            item, price = self.items[item_index]
-            client_player.money += price
-
-        # Powerups apply immediately, not added to bomb inventory
+            return True
+        if isinstance(item, BombType):
+            if not any(bt == item and count > 0 for bt, count in client_player.inventory):
+                return False
         elif isinstance(item, PowerupType):
-            tool_type = ToolType.from_powerup(item)
-            if client_player.tools.get(tool_type, 0) == 0:
-                return
-            self.remove_powerup(client_player, item)
-            # sell succesful
-            self.pricing.sell(item)
-            self.items = self.pricing.get_items()
-            # price is updated before the sell to avoid infite money making
-            item, price = self.items[item_index]
-            client_player.money += price
+            if client_player.tools.get(ToolType.from_powerup(item), 0) == 0:
+                return False
+        else:
+            return False
 
-    def apply_powerup(self, player: SessionPlayer, item: PowerupType) -> None:
+        # A sale pays the post-sale price, which can be lower than the current price.
+        if client_player.money + price > limits.MONEY_MAX:
+            preview = deepcopy(self.pricing.market)
+            preview.sell(item)
+            sale_price = preview.item_prices[item]
+            if client_player.money + sale_price > limits.MONEY_MAX:
+                self.log.warning("Skipped sale for %s: balance out of range", player_name)
+                return False
+
+        if isinstance(item, BombType):
+            for i, (bt, count) in enumerate(client_player.inventory):
+                if bt == item and count > 0:
+                    client_player.inventory[i] = (bt, count - 1)
+        else:
+            self.remove_powerup(client_player, item)
+
+        self.pricing.sell(item)
+        self.items = self.pricing.get_items()
+        client_player.money += self.pricing.market.item_prices[item]
+        return True
+
+    def apply_powerup(self, player: SessionPlayer, item: PowerupType) -> bool:
         """Apply a powerup to a player."""
         # Count the purchase in player.tools so the shop renderer can show a
         # cumulative bar per powerup type (matches how bomb counts are shown).
         tool_type = ToolType.from_powerup(item)
-        player.tools[tool_type] = player.tools.get(tool_type, 0) + 1
-
+        count = player.tools.get(tool_type, 0)
+        dig_power = player.dig_power + TOOL_DIG_POWER[tool_type]
+        health = player.max_health
         if item == PowerupType.KEVLAR_VEST:
-            player.max_health += KEVLAR_HEALTH_BOOST
-            return
-        dp = TOOL_DIG_POWER.get(tool_type)
-        if dp is not None:
-            player.dig_power += dp
+            health += KEVLAR_HEALTH_BOOST
+
+        if (count >= limits.TOOL_COUNT_MAX or dig_power > limits.DIG_POWER_MAX
+                or health > limits.HEALTH_MAX):
+            self.log.warning("Skipped powerup for %s: tool count, digging power, or health limit", player.name)
+            return False
+        player.tools[tool_type] = count + 1
+        player.dig_power = dig_power
+        player.max_health = health
+        return True
 
     def remove_powerup(self, player: SessionPlayer, item: PowerupType) -> None:
         tool_type = ToolType.from_powerup(item)

@@ -7,6 +7,7 @@ from typing import Callable, List, Optional, TYPE_CHECKING
 from game_engine.agent_state import Action
 
 if TYPE_CHECKING:
+    from common.bomb_dictionary import BombType
     from game_engine.entities.bomb import Bomb
     from game_engine.entities.dynamic_entity import DynamicEntity, Direction
 
@@ -21,8 +22,9 @@ class InputCommand:
     # Captured direction the issuing thread (network / monster AI) intended.
     # The engine thread applies this to entity.direction inside
     # change_entity_direction so direction/state mutation is single-threaded.
-    # None for STOP (or commands that don't change direction).
+    # FIRE captures the player's facing for directed weapons.
     direction: Optional[Direction] = None
+    weapon: BombType | None = None
 
 
 class InputQueue:
