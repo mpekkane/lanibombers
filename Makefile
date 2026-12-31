@@ -5,10 +5,10 @@ init: server-init client-init
 complete: server-init client-init server client
 
 server-init:
-	python -m PyInstaller --onefile --name "test_server" test_server.py
+	python -m PyInstaller --onefile --name "server" server.py
 
 server:
-	python -m PyInstaller test_server.spec
+	python -m PyInstaller server.spec
 
 client-init:
 	python -m PyInstaller --onefile --name "gui_client" gui_client.py
