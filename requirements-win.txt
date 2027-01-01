@@ -1,1 +1,2 @@
-curses-windows
+-r requirements.txt
+windows-curses

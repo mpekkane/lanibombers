@@ -18,5 +18,5 @@ exe = EXE(
     [],
     name='map_editor',
     console=False,
-    icon='client.ico' if sys.platform == 'win32' else None,
+    icon='map_editor.ico' if sys.platform == 'win32' else None,
 )

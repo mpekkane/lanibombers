@@ -5,6 +5,15 @@ REM ---- Config ----
 set PY=python
 set PI=%PY% -m PyInstaller
 
+REM ---- Verify the dependency used by optional DMX lighting ----
+if "%1"=="clean" goto clean
+%PY% -c "from pyenttec import DMXConnection"
+if errorlevel 1 (
+    echo Missing DMX build dependency. Install dependencies with:
+    echo   %PY% -m pip install -r requirements-win.txt
+    goto failed
+)
+
 REM ---- Target dispatcher ----
 if "%1"=="" goto all
 if "%1"=="all" goto all
@@ -20,7 +29,7 @@ if "%1"=="map-editor" goto map_editor
 if "%1"=="clean" goto clean
 
 echo Unknown target: %1
-goto end
+goto failed
 
 REM ---- Targets ----
 
@@ -79,5 +88,10 @@ if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
 goto end
 
+:failed
+endlocal
+exit /b 1
+
 :end
 endlocal
+exit /b 0
