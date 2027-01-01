@@ -149,7 +149,6 @@ class BomberServerBase:
 
         # If DMX enabled lights are connected:
         self.lobby_alert = False
-        self.nuke_warning = False
         self.use_lights = use_lights
         if self.use_lights:
             self.lighting_fx = LightingEffects()
@@ -635,9 +634,6 @@ class BomberServerBase:
         if self.engine.running:
             self._at_round_start()
 
-        if self.use_lights:
-            self.lighting_fx.game()
-
         while self.engine.running and not self.ui_should_quit():
             self.ui_tick()
 
@@ -646,21 +642,6 @@ class BomberServerBase:
 
             render_state = self.engine.get_render_state()
             self.render_callback(render_state)
-
-            if self.use_lights:
-                nuke_found = False
-                for bomb in render_state.bombs:
-                    if bomb.bomb_type == BombType.NUKE:
-                        nuke_found = True
-                        break
-                if nuke_found:
-                    if not self.nuke_warning:
-                        self.lighting_fx.nuke_warning()
-                        self.nuke_warning = True
-                else:
-                    if self.nuke_warning:
-                        self.lighting_fx.game()
-                        self.nuke_warning = False
 
             Clock.sleep(1)
 
@@ -701,6 +682,8 @@ class BomberServerBase:
 
             Clock.sleep(0.1)
 
+        if self.use_lights:
+            self.lighting_fx.game()
         self.engine.start()
         self._countdown = None
         self.game_on_countdown = False

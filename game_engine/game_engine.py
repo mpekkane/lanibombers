@@ -520,6 +520,9 @@ class GameEngine:
             )
             self.event_resolver.schedule_event(explosion_event)
 
+        if self.lighting_fx is not None and bomb.bomb_type == BombType.NUKE:
+            self._update_nuke_warning()
+
         # send renderstate
         if self.state_callback:
             self.state_callback(self.get_render_state(bomb.placed_at))
@@ -861,6 +864,8 @@ class GameEngine:
             self.bombs.remove(target)
 
         if self.lighting_fx is not None:
+            if target.bomb_type == BombType.NUKE:
+                self._update_nuke_warning()
             if target.explosion_type == ExplosionType.NUKE:
                 self.lighting_fx.nuke()
             elif target.explosion_type == ExplosionType.LARGE:
@@ -1140,15 +1145,28 @@ class GameEngine:
     ) -> None:
         """Defuse all bombs in the affected area, except the source."""
         defuse_delay = 24 * 60 * 60  # 24 hours in seconds
+        nuke_defused = False
         for other_bomb in self.bombs:
             if other_bomb is source_bomb:
                 continue
             if affected_area[other_bomb.y, other_bomb.x]:
                 other_bomb.state = BombState.DEFUSED
+                if other_bomb.bomb_type == BombType.NUKE:
+                    nuke_defused = True
                 # Reschedule explosion to 24 hours from now
                 self.event_resolver.reschedule_events_by_target(
                     other_bomb, "explode", defuse_delay, now
                 )
+
+        if nuke_defused and self.lighting_fx is not None:
+            self._update_nuke_warning()
+
+    def _update_nuke_warning(self) -> None:
+        assert self.lighting_fx is not None
+        self.lighting_fx.nuke_warning(any(
+            bomb.bomb_type == BombType.NUKE and bomb.state == BombState.ACTIVE
+            for bomb in self.bombs
+        ))
 
     def _resolve_clone(self, bomb: Bomb) -> None:
         """Resolve CLONE bomb - spawns a decoy entity."""

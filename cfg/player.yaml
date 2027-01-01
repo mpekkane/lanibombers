@@ -1,6 +1,6 @@
 player_name: matti
 appearance_id: 1
-color: '#FF0091'
+color: '#DB0000'
 up: motion_up
 down: down
 left: left

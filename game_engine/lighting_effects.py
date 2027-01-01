@@ -81,7 +81,6 @@ class LightingState(IntEnum):
     WIN = 6
     COUNTDOWN = 7
     NUKE_WARNING = 8
-    FX = 100
 
 
 class LightingEffects:
@@ -126,7 +125,7 @@ class LightingEffects:
         self.fx_interrupted = threading.Event()
         self.fx_thread = threading.Thread(target=self.run_fx)
         self.state = LightingState.INIT
-        self.prev_state = LightingState.INIT
+        self.rendered_state: LightingState | None = LightingState.INIT
         self.win_color: Tuple[int, int, int] = (-1, -1, -1)
         self.alert_started = -1
         self.alert_limit = 0.5
@@ -173,11 +172,19 @@ class LightingEffects:
 
     def countdown(self):
         self.state = LightingState.COUNTDOWN
-        self.prev_state = LightingState.COUNTDOWN
         self._queue_fx("countdown")
 
-    def nuke_warning(self):
+    def nuke_warning(self, active: bool = True):
         with self.fx_queue_lock:
+            if not active:
+                if self.state == LightingState.NUKE_WARNING:
+                    self.state = LightingState.GAME
+                return
+
+            if self.state == LightingState.NUKE_WARNING:
+                return
+
+            self.nuke_warning_started = -1
             self.state = LightingState.NUKE_WARNING
             self.fx_queue = [
                 fx for fx in self.fx_queue if fx[0] not in self.BOMB_FX
@@ -262,8 +269,6 @@ class LightingEffects:
                         and name in self.BOMB_FX
                     ):
                         fx = None
-                    else:
-                        self.state = LightingState.FX
 
                     # Overlapping effects are normally skipped. A higher-
                     # priority effect is the exception: it replaces the
@@ -278,41 +283,41 @@ class LightingEffects:
                     )
                     if overlaps_previous and not overrides_previous:
                         fx = None
-                    else:
+                    if fx is not None:
                         last_fx_name = name
                         last_fx_started_at = queued_at
                         last_fx_duration = self.FX_DURATIONS[name]
                         self.current_fx = name
                         self.fx_interrupted.clear()
+                        self.rendered_state = None
 
             if fx is None:
                 if queue_was_empty:
-                    if self.state != self.prev_state:
-                        if self.state == LightingState.FX:
-                            self.state = self.prev_state
-                        self.prev_state = self.state
-                        if self.state == LightingState.SERVER:
+                    state = self.state
+                    if state != self.rendered_state:
+                        self.rendered_state = state
+                        if state == LightingState.SERVER:
                             self._server_fx()
-                        elif self.state == LightingState.SERVER_ALERT:
+                        elif state == LightingState.SERVER_ALERT:
                             self._server_alert_fx()
-                        elif self.state == LightingState.SHOP:
+                        elif state == LightingState.SHOP:
                             self._shop_fx()
-                        elif self.state == LightingState.GAME:
+                        elif state == LightingState.GAME:
                             self._game_fx()
-                        elif self.state == LightingState.WIN:
+                        elif state == LightingState.WIN:
                             self._win_fx()
-                        elif self.state == LightingState.NUKE_WARNING:
+                        elif state == LightingState.NUKE_WARNING:
                             self._nuke_warning_fx()
                     else:
-                        if self.state == LightingState.SERVER_ALERT:
+                        if state == LightingState.SERVER_ALERT:
                             self._server_alert_fx()
-                        elif self.state == LightingState.NUKE_WARNING:
+                        elif state == LightingState.NUKE_WARNING:
                             self._nuke_warning_fx()
                         time.sleep(0.1)
                 continue
 
             try:
-                if self.state != LightingState.NUKE_WARNING:
+                if name not in self.BOMB_FX or self.state != LightingState.NUKE_WARNING:
                     if name == "small_bomb":
                         self._small_bomb_fx()
                     elif name == "medium_bomb":
@@ -342,7 +347,7 @@ class LightingEffects:
 
     def stop_fx(self):
         self.state = LightingState.INIT
-        self.prev_state = LightingState.INIT
+        self.rendered_state = LightingState.INIT
         with self.fx_queue_lock:
             self.fx_queue.clear()
             self.fx_interrupted.set()
