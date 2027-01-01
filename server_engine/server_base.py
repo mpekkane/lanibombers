@@ -67,6 +67,7 @@ from game_engine.state_machine import ServerState, ServerStateMachine
 from game_engine.shop import Shop
 from common.player_constants import BASE_DIGGING_POWER
 from game_engine.lighting_effects import LightingEffects
+from game_engine.lighting_server import RemoteLightingEffects
 
 
 class BomberServerBase:
@@ -89,7 +90,7 @@ class BomberServerBase:
         headless: bool,
         map_path: Optional[str],
         log: Optional[LogFn] = None,
-        use_lights: bool = False,
+        use_lights: bool | str = False,
     ) -> None:
         self.log: LogFn = log or print
         self.state_machine = ServerStateMachine()
@@ -151,7 +152,10 @@ class BomberServerBase:
         self.lobby_alert = False
         self.use_lights = use_lights
         if self.use_lights:
-            self.lighting_fx = LightingEffects()
+            if isinstance(use_lights, str):
+                self.lighting_fx = RemoteLightingEffects(use_lights)
+            else:
+                self.lighting_fx = LightingEffects()
             self.lighting_fx.start()
         else:
             self.lighting_fx = None

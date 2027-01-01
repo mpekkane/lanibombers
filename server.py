@@ -26,9 +26,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--lights",
-        action="store_true",
+        nargs="?",
+        const=True,
         default=False,
-        help="Enable DMX lighting effects",
+        metavar="SERVER",
+        help="Enable DMX lighting effects, with USB or on a lighting server (HOST or HOST:PORT)",
     )
     args = parser.parse_args()
 
