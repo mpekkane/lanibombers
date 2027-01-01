@@ -4,7 +4,12 @@
   # WIN DEFAULT
   # device: "COM6"
 
-  device: "COM6"
-  ports:
-    - 504
-    - 10
+  device: "/dev/serial/by-id/usb-ENTTEC_DMX_USB_PRO_EN522059-if00-port0"
+
+  # Each fixture is [DMX start address, device type]. Set the same address on the fixture.
+  fixtures:
+    - [504, fungeneration_diamond_dome]
+    - [10, fungeneration_diamond_dome]
+    - [50, beamz_lightbox5]
+    # Example for a LightBox5 set to A019 (18 channels).
+    # - [19, beamz_lightbox5]

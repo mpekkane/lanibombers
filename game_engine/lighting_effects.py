@@ -1,75 +1,63 @@
+from __future__ import annotations
+
 import time
 import yaml
 import random
 import threading
 from common.config_reader import resource_path
 from game_engine.clock import Clock
+from game_engine.dmx_fixtures import FIXTURE_PROFILES, FixtureOutputs, LightLevels
 from enum import IntEnum
 from typing import Tuple
 
 
 class DMX:
     def __init__(self, config_path: str = "cfg/dmx_config.yaml") -> None:
+        with open(resource_path(config_path), "r", encoding="utf-8") as f:
+            config = yaml.safe_load(f)
+        if "fixtures" in config:
+            fixtures = config["fixtures"]
+        else:
+            fixtures = [
+                (address, "fungeneration_diamond_dome") for address in config["ports"]
+            ]
+
+        self._profiles = {}
+        occupied: set[int] = set()
+        for address, device_type in fixtures:
+            profile = FIXTURE_PROFILES.get(device_type)
+            if profile is None:
+                raise ValueError(f"Unknown DMX fixture type {device_type!r} at address {address}")
+            last_start_address = 512 - profile.channels + 1
+            if type(address) is not int or not 1 <= address <= last_start_address:
+                raise ValueError(f"{device_type} at DMX address {address!r} must fit in slots 1..512")
+            slots = range(address, address + profile.channels)
+            if not occupied.isdisjoint(slots):
+                raise ValueError(f"{device_type} at DMX address {address} overlaps another fixture")
+            occupied.update(slots)
+            self._profiles[address] = profile
+
         # Only load the hardware driver when DMX lighting is enabled.
         from pyenttec import DMXConnection
 
-        with open(resource_path(config_path), "r", encoding="utf-8") as f:
-            config = yaml.safe_load(f)
-        usb_device = config["device"]
-        self.devices = config["ports"]
+        self.dmx = DMXConnection(config["device"])
 
-        self.dmx = DMXConnection(usb_device)
+    def get_devices(self) -> list[int]:
+        return list(self._profiles)
 
-    def get_devices(self):
-        return self.devices
+    def set(self, address: int, *args: int, outputs: FixtureOutputs = FixtureOutputs(), **kwargs: int) -> None:
+        self._write_fixture(address, LightLevels(*args, **kwargs), outputs)
 
-    def set(
-        self,
-        address: int,
-        red: int = 0,
-        green: int = 0,
-        blue: int = 0,
-        white: int = 0,
-        amber: int = 0,
-        uv: int = 0,
-        strobe: int = 0,
-        motor: int = 0,
-        auto: int = 0,
-    ) -> None:
-        # Nine channels used by one Diamond Dome.
-        values = [
-            red,
-            green,
-            blue,
-            white,
-            amber,
-            uv,
-            strobe,
-            motor,
-            auto,
-        ]
+    def set_all(self, *args: int, outputs: FixtureOutputs = FixtureOutputs(), **kwargs: int) -> None:
+        levels = LightLevels(*args, **kwargs)
+        for address in self._profiles:
+            self._write_fixture(address, levels, outputs)
+
+    def _write_fixture(self, address: int, levels: LightLevels, outputs: FixtureOutputs) -> None:
+        values = self._profiles[address].encode(levels, outputs)
         start_index = address - 1
-
         for offset, value in enumerate(values):
-            if not 0 <= value <= 255:
-                raise ValueError(f"DMX value must be 0..255, got {value}")
-
             self.dmx.dmx_frame[start_index + offset] = value
-
-    def set_all(
-        self,
-        red: int = 0,
-        green: int = 0,
-        blue: int = 0,
-        white: int = 0,
-        amber: int = 0,
-        uv: int = 0,
-        strobe: int = 0,
-        motor: int = 0,
-        auto: int = 0,
-    ):
-        for device in self.devices:
-            self.set(device, red, green, blue, white, amber, uv, strobe, motor, auto)
 
     def send(self):
         self.dmx.render()
@@ -440,35 +428,25 @@ class LightingEffects:
         self.dmx.send()
 
     def _nuke_fx(self):
-        self.dmx.set_all(white=255, red=255, amber=255, strobe=200, motor=0)
+        self.dmx.set_all(
+            white=255, red=255, amber=255, strobe=200, motor=0,
+            outputs=FixtureOutputs(
+                jelly_ball=(255, 0, 0, 255), jelly_rotation=255, dimmer=255,
+                master_strobe=255, white_strobe=255,
+            ),
+        )
         self.dmx.send()
         if self._wait(1):
             return
 
-        self.dmx.set_all(white=128, red=128, amber=128, strobe=0, motor=240)
-        self.dmx.send()
-        if self._wait(0.5):
-            return
-
-        self.dmx.set_all(white=64, red=64, amber=64, strobe=0, motor=240)
-        self.dmx.send()
-        if self._wait(0.5):
-            return
-
-        self.dmx.set_all(white=32, red=32, amber=32, strobe=0, motor=240)
-        self.dmx.send()
-        if self._wait(0.5):
-            return
-
-        self.dmx.set_all(white=16, red=16, amber=16, strobe=0, motor=240)
-        self.dmx.send()
-        if self._wait(0.5):
-            return
-
-        self.dmx.set_all(white=8, red=8, amber=8, strobe=0, motor=240)
-        self.dmx.send()
-        if self._wait(0.5):
-            return
+        for level in (128, 64, 32, 16, 8):
+            self.dmx.set_all(
+                white=level, red=level, amber=level, motor=240,
+                outputs=FixtureOutputs(jelly_ball=(level, 0, 0, level), jelly_rotation=240),
+            )
+            self.dmx.send()
+            if self._wait(0.5):
+                return
 
         self.dmx.set_all()
         self.dmx.send()
@@ -547,7 +525,10 @@ class LightingEffects:
             run = True
         if run:
             if self.nuke_warning_mode:
-                self.dmx.set_all(amber=200, red=200, motor=250)
+                self.dmx.set_all(
+                    amber=200, red=200, motor=250,
+                    outputs=FixtureOutputs(jelly_ball=(200, 0, 0, 0), jelly_rotation=250),
+                )
             else:
                 self.dmx.set_all()
             self.dmx.send()

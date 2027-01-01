@@ -7,10 +7,18 @@ from uuid import uuid4
 import numpy as np
 
 from game_engine.clock import Clock
+from game_engine.dmx_fixtures import FixtureOutputs
 from game_engine.entities.bomb import Bomb, BombState, BombType
 from game_engine.events.event import ResolveFlags
 from game_engine.game_engine import GameEngine
 from game_engine.lighting_effects import LightingEffects, LightingState
+
+
+WARNING_OUTPUTS = FixtureOutputs(jelly_ball=(200, 0, 0, 0), jelly_rotation=250)
+BLAST_OUTPUTS = FixtureOutputs(
+    jelly_ball=(255, 0, 0, 255), jelly_rotation=255, dimmer=255,
+    master_strobe=255, white_strobe=255,
+)
 
 
 class NukeLightingTests(unittest.TestCase):
@@ -47,14 +55,16 @@ class NukeLightingTests(unittest.TestCase):
         self.plant_nuke(2, 100.0)
         self.run_lights(100.0)
         self.run_lights(101.0)
-        self.dmx.set_all.assert_called_with(amber=200, red=200, motor=250)
+        self.dmx.set_all.assert_called_with(amber=200, red=200, motor=250, outputs=WARNING_OUTPUTS)
 
         self.dmx.set_all.reset_mock()
         self.detonate_next_bomb()
         self.run_lights(106.0)
 
         self.assertEqual(self.lights.state, LightingState.GAME)
-        self.dmx.set_all.assert_any_call(white=255, red=255, amber=255, strobe=200, motor=0)
+        self.dmx.set_all.assert_any_call(
+            white=255, red=255, amber=255, strobe=200, motor=0, outputs=BLAST_OUTPUTS,
+        )
         self.dmx.set_all.assert_called_with(uv=128, motor=128)
 
     def test_warning_resumes_only_while_another_nuke_is_armed(self) -> None:
@@ -66,8 +76,10 @@ class NukeLightingTests(unittest.TestCase):
         self.detonate_next_bomb()
         self.run_lights(106.0)
         self.assertEqual(self.lights.state, LightingState.NUKE_WARNING)
-        self.dmx.set_all.assert_any_call(white=255, red=255, amber=255, strobe=200, motor=0)
-        self.dmx.set_all.assert_called_with(amber=200, red=200, motor=250)
+        self.dmx.set_all.assert_any_call(
+            white=255, red=255, amber=255, strobe=200, motor=0, outputs=BLAST_OUTPUTS,
+        )
+        self.dmx.set_all.assert_called_with(amber=200, red=200, motor=250, outputs=WARNING_OUTPUTS)
 
         affected = np.zeros((5, 5), dtype=bool)
         affected[second.y, second.x] = True
